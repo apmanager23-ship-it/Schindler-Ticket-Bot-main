@@ -14,6 +14,9 @@
 //         tier 1: brak rekordu (nowy dzien okna) — sort po dacie,
 //         tier 2: unavailable / failed po backoffie,
 //    c) odtwarza max CREATE_BUDGET_PER_CYCLE, dla istniejacych z exactTime.
+//       Gdy na danym dniu nie ma zadnej wolnej godziny, pozostale sloty tego
+//       dnia (bez przypietej godziny) oznacza "brak miejsc" bez wchodzenia
+//       na strone i bez zuzywania budzetu.
 //  Zwraca, czy zostalo wiecej roboty i kiedy najblizej cos bedzie do zrobienia
 //  (worker uzywa tego do dynamicznego snu).
 // ---------------------------------------------------------------------
@@ -167,21 +170,70 @@ export async function reconcile(page: any): Promise<ReconcileResult> {
     return { moreWork: false, nextWakeAt };
   }
 
-  const batch = tasks.slice(0, CREATE_BUDGET_PER_CYCLE);
   console.log(
-    `[reconcile] cel ${specs.length}, trzymane ${held}, do zrobienia ${tasks.length}, teraz ${batch.length}`,
+    `[reconcile] cel ${specs.length}, trzymane ${held}, do zrobienia ${tasks.length}, budzet ${CREATE_BUDGET_PER_CYCLE}`,
   );
 
-  for (const task of batch) {
+  // Dni, na ktorych w TYM przebiegu wyszukiwanie dowolnej wolnej godziny nic
+  // nie znalazlo — kolejne sloty bez przypietej godziny widzialyby to samo
+  // (maja tyle samo lub wiecej wykluczen), wiec nie wchodzimy dla nich znowu
+  // w kalendarz. Sloty z exactTime (nasz wygasly hold) probujemy normalnie.
+  const soldOut = new Map<string, string>(); // data -> komunikat
+  let spent = 0;
+  let skipped = 0;
+  let processed = 0;
+
+  for (const task of tasks) {
+    const generic = !task.rec?.bookedTime;
+    const soldMsg = soldOut.get(task.spec.date);
+    if (generic && soldMsg !== undefined) {
+      await markSoldOut(task, now, soldMsg);
+      skipped++;
+      processed++;
+      continue;
+    }
+    if (spent >= CREATE_BUDGET_PER_CYCLE) break;
+
     if (!usedByDate.has(task.spec.date)) {
       usedByDate.set(task.spec.date, new Set());
     }
     const used = usedByDate.get(task.spec.date)!;
-    const booked = await recreateOne(page, task, now, used);
-    if (booked) used.add(booked);
+    const res = await recreateOne(page, task, now, used);
+    spent++;
+    processed++;
+    if (res.booked) used.add(res.booked);
+    if (generic && res.noSlot) soldOut.set(task.spec.date, res.noSlot);
   }
 
-  return { moreWork: tasks.length > batch.length, nextWakeAt };
+  if (skipped) {
+    console.log(
+      `[reconcile] pominieto ${skipped} slotow na dniach bez wolnych terminow (${[...soldOut.keys()].join(', ')})`,
+    );
+  }
+
+  return { moreWork: processed < tasks.length, nextWakeAt };
+}
+
+// Slot bez przypietej godziny na dniu, ktory w tym przebiegu okazal sie
+// wyprzedany — zapis jak po nieudanej probie, ale bez wchodzenia na strone.
+async function markSoldOut(task: Task, now: number, msg: string) {
+  const { spec, rec } = task;
+  await putRecord({
+    id: spec.id,
+    spec,
+    bookedTime: rec?.bookedTime ?? null,
+    siteRef: rec?.siteRef ?? null,
+    summaryUrl: rec?.summaryUrl ?? null,
+    orderUrl: rec?.orderUrl ?? null,
+    amount: rec?.amount ?? null,
+    createdAt: rec?.createdAt ?? null,
+    expiresAt: null,
+    status: 'unavailable',
+    attempts: 0,
+    lastError: msg,
+    lastRefreshAt: new Date().toISOString(),
+    nextAttemptAt: new Date(now + UNAVAILABLE_RETRY_MS).toISOString(),
+  });
 }
 
 async function recreateOne(
@@ -189,7 +241,7 @@ async function recreateOne(
   task: Task,
   now: number,
   usedTimes: Set<string>,
-): Promise<string | null> {
+): Promise<{ booked: string | null; noSlot: string | null }> {
   const { spec, rec } = task;
   const label = `${spec.date}#${spec.slot}`;
   const wasHeld = !!rec &&
@@ -224,7 +276,7 @@ async function recreateOne(
     console.log(
       `[reconcile] OK ${label}: ${hold.bookedTime}, do zaplaty ${hold.amount}`,
     );
-    return hold.bookedTime;
+    return { booked: hold.bookedTime, noSlot: null };
   } catch (e) {
     const unavailable = e instanceof UnavailableError;
     const msg = e instanceof Error ? e.message : String(e);
@@ -263,6 +315,9 @@ async function recreateOne(
         await notify(`Nie odtworzono ${spec.id}, proba ${attempts}: ${msg}`);
       }
     }
-    return null;
+    return {
+      booked: null,
+      noSlot: unavailable && !opts.exactTime ? msg : null,
+    };
   }
 }
