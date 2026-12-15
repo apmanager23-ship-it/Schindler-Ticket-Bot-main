@@ -23,7 +23,7 @@ export const HOLD_MS = Number(Deno.env.get('HOLD_MS') ?? 5 * 60 * 60_000);
 // stary wygasnie; serwer potrzebuje chwili na zwolnienie slotu, a HOLD_MS to
 // przyblizenie.
 export const RECREATE_GRACE_MS = Number(
-  Deno.env.get('RECREATE_GRACE_MS') ?? 60_000,
+  Deno.env.get('RECREATE_GRACE_MS') ?? 1_000,
 );
 // Dynamiczny sen workera: budzi sie na najblizsze wygasniecie, w tych granicach.
 export const MIN_SLEEP_MS = Number(Deno.env.get('MIN_SLEEP_MS') ?? 60_000);
@@ -38,7 +38,7 @@ export const MAX_ATTEMPTS = Number(Deno.env.get('MAX_ATTEMPTS') ?? 5);
 export const CREATE_BUDGET_PER_CYCLE = Number(Deno.env.get('CREATE_BUDGET') ?? 5);
 // Backoff: dzien bez wolnych miejsc (sprzedane) — rzadkie ponawianie.
 export const UNAVAILABLE_RETRY_MS = Number(
-  Deno.env.get('UNAVAILABLE_RETRY_MS') ?? 12 * 60 * 60_000,
+  Deno.env.get('UNAVAILABLE_RETRY_MS') ?? 1_000,
 );
 // Backoff: nasz wygasly hold, ktorego nie udalo sie od razu odzyskac (ktos wszedl
 // w luke) — czeste ponawianie, zeby wrocic po miejsca.
@@ -60,8 +60,9 @@ export const MIDNIGHT_WINDOW_MS = Number(
 // ---------------------------------------------------------------------
 
 export interface ReservationPolicy {
-  leadDays: number; // od dzis + tyle (grupowe wymagaja wyprzedzenia)
-  horizonDays: number; // do dzis + tyle (koniec okna)
+  dateFrom: string; // "YYYY-MM-DD" wlacznie — poczatek STALEGO okna dat
+  dateTo: string; // "YYYY-MM-DD" wlacznie — koniec stalego okna
+  leadDays: number; // minimum dzis + tyle (grupowe wymagaja wyprzedzenia) — blizsze daty odpadaja
   weekdays: number[]; // 0=niedziela .. 6=sobota — ktore dni obejmowac
   skipDates: string[]; // "YYYY-MM-DD" — swieta / dni zamkniecia
   slotsPerDay: number; // ile osobnych rezerwacji na dobe (rozne godziny)
@@ -73,8 +74,9 @@ export interface ReservationPolicy {
 }
 
 export const POLICY: ReservationPolicy = {
+  dateFrom: (Deno.env.get('DATE_FROM') ?? '').trim(),
+  dateTo: (Deno.env.get('DATE_TO') ?? '').trim(),
   leadDays: Number(Deno.env.get('LEAD_DAYS') ?? 2),
-  horizonDays: Number(Deno.env.get('HORIZON_DAYS') ?? 21),
   weekdays: (Deno.env.get('WEEKDAYS') ?? '0,1,2,3,4,5,6')
     .split(',')
     .map((s) => Number(s.trim()))
@@ -164,11 +166,28 @@ export function msSinceMidnightWarsaw(): number {
   return Date.now() - warsawMidnightMs(todayInWarsaw());
 }
 
-// Daty w oknie [dzis+leadDays, dzis+horizonDays] po filtrach — rosnaco.
+// Walidacja stalego okna dat — null gdy OK, inaczej opis bledu.
+export function dateWindowError(): string | null {
+  const re = /^\d{4}-\d{2}-\d{2}$/;
+  const valid = (s: string) => {
+    if (!re.test(s)) return false;
+    const d = new Date(`${s}T12:00:00Z`);
+    return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  };
+  if (!valid(POLICY.dateFrom)) return `DATE_FROM="${POLICY.dateFrom}" — wymagane YYYY-MM-DD`;
+  if (!valid(POLICY.dateTo)) return `DATE_TO="${POLICY.dateTo}" — wymagane YYYY-MM-DD`;
+  if (POLICY.dateFrom > POLICY.dateTo) return `DATE_FROM (${POLICY.dateFrom}) > DATE_TO (${POLICY.dateTo})`;
+  return null;
+}
+
+// Daty w STALYM oknie [DATE_FROM, DATE_TO] po filtrach — rosnaco. Okno sie nie
+// przesuwa; odpadaja tylko daty blizsze niz dzis+leadDays (za pozno na grupe).
 export function dateWindow(today: string = todayInWarsaw()): string[] {
+  if (dateWindowError()) return [];
   const out: string[] = [];
-  for (let i = POLICY.leadDays; i <= POLICY.horizonDays; i++) {
-    const d = addDays(today, i);
+  const earliest = addDays(today, POLICY.leadDays);
+  for (let d = POLICY.dateFrom; d <= POLICY.dateTo; d = addDays(d, 1)) {
+    if (d < earliest) continue;
     if (!POLICY.weekdays.includes(weekday(d))) continue;
     if (POLICY.skipDates.includes(d)) continue;
     out.push(d);

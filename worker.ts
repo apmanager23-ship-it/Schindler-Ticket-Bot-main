@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------
 
 import {
+  dateWindowError,
   LOGIN,
   MAX_SLEEP_MS,
   MIN_SLEEP_MS,
@@ -23,6 +24,11 @@ import { startWeb } from './src/web.ts';
 
 if (!LOGIN || !PASSWORD) {
   console.error('❌ Brak LOGIN / PASSWORD w zmiennych srodowiskowych.');
+  Deno.exit(1);
+}
+const windowErr = dateWindowError();
+if (windowErr) {
+  console.error(`❌ Stale okno dat: ${windowErr}`);
   Deno.exit(1);
 }
 

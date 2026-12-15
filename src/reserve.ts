@@ -7,7 +7,7 @@
 //  przyszlosci), NIE ruszamy. Odtwarzamy dopiero po wygasnieciu.
 //
 //  Co przebieg:
-//    a) kasuje rekordy poza celem (okno sie przesunelo / mniejszy SLOTS_PER_DAY),
+//    a) kasuje rekordy poza celem (data minela / zmiana okna / mniejszy SLOTS_PER_DAY),
 //    b) buduje liste "do zrobienia" = pozycje BEZ zywego holdu, wg pilnosci:
 //         tier 0: rekord wygasly (expiresAt + grace juz minal) lub "refreshing"
 //                 — sort rosnaco po expiresAt (najwczesniej wygasle pierwsze),
@@ -58,7 +58,7 @@ export async function reconcile(page: any): Promise<ReconcileResult> {
   const specs = desiredSpecs();
   if (specs.length === 0) {
     console.error(
-      '[reconcile] brak dat w oknie — sprawdz POLICY (weekdays/horizon/skipDates). Pomijam.',
+      '[reconcile] brak dat w oknie — sprawdz POLICY (DATE_FROM/DATE_TO/LEAD_DAYS/weekdays/skipDates). Pomijam.',
     );
     return { moreWork: false, nextWakeAt: null };
   }
@@ -233,7 +233,7 @@ async function recreateOne(
       ? FAILED_RETRY_MS
       : wasHeld
       ? LOST_RETRY_MS // nasze miejsce — probuj czesto je odzyskac
-      : UNAVAILABLE_RETRY_MS; // nowy dzien, sprzedane — rzadko
+      : UNAVAILABLE_RETRY_MS; // nowy dzien, sprzedane
 
     await putRecord({
       id: spec.id,

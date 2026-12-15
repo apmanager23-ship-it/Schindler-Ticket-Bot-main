@@ -6,11 +6,11 @@ w Fabryce Schindlera (`bilety.mhk.pl`). Kliknięcie „KUPUJĘ I PŁACĘ" tworzy
 i wygasa po ~5 h — bot po wygaśnięciu tworzy je od nowa na ten sam dzień
 i godzinę.
 
-Zakres utrzymywany to **przesuwne okno**: każdy dzień z `[dziś+LEAD_DAYS,
-dziś+HORIZON_DAYS]` ma mieć `SLOTS_PER_DAY` trzymanych rezerwacji, każdą w innej
-godzinie z przedziału `[TIME_FROM, TIME_TO]`, każdą po `QUANTITY` biletów. Okno
-przesuwa się codziennie o północy (strefa `Europe/Warsaw`), więc nowy dzień na
-końcu okna dochodzi automatycznie.
+Zakres utrzymywany to **stałe okno dat** `[DATE_FROM, DATE_TO]`: każdy jego dzień
+ma mieć `SLOTS_PER_DAY` trzymanych rezerwacji, każdą w innej godzinie
+(`PREFERRED_TIMES`, potem `[TIME_FROM, TIME_TO]`), każdą po `QUANTITY` biletów.
+Okno się **nie przesuwa** — nowe daty nie dochodzą same. Odpadają tylko dni
+bliższe niż `dziś+LEAD_DAYS` (strefa `Europe/Warsaw`); ich rekordy są kasowane.
 
 **Nie da się trzymać dwóch nakładających się holdów na to samo miejsce** — więc
 rezerwacji nie odświeża się z wyprzedzeniem. Rekord z żywym holdem jest
@@ -25,7 +25,7 @@ Poprzednia wersja (scraper sprawdzający dostępność biletów) → [`scraper_o
 
 | Plik | Rola |
 | --- | --- |
-| [`src/config.ts`](src/config.ts) | Zmienne środowiskowe, strojenie, **`POLICY`** (reguła) + `desiredSpecs()` (generator: dni okna × `SLOTS_PER_DAY`, strefa Warsaw). |
+| [`src/config.ts`](src/config.ts) | Zmienne środowiskowe, strojenie, **`POLICY`** (reguła) + `desiredSpecs()` (generator: dni stałego okna `DATE_FROM..DATE_TO` × `SLOTS_PER_DAY`, strefa Warsaw). |
 | [`src/browser.ts`](src/browser.ts) | Uruchomienie Chromium, `ensureLoggedIn()` (loguje tylko gdy sesja padła). |
 | [`src/flow.ts`](src/flow.ts) | Silnik: kalendarz → wybór terminu → bilety → koszyk → **klik „KUPUJĘ I PŁACĘ"** (zamówienie nieopłacone = hold ~5 h), stop przed wyborem/realizacją płatności. `makeReservation(spec, { exactTime?, excludeTimes? })`. Rzuca `UnavailableError`, gdy terminu nie da się zaklepać. |
 | [`src/store.ts`](src/store.ts) | Magazyn stanu w **Deno KV** — `ReservationRecord` per `data#slot`. Status: `active` / `refreshing` / `unavailable` / `failed`. |
@@ -58,7 +58,7 @@ reconcile bierze pozycję z worklist (tier 0/1/2), do budżetu CREATE_BUDGET
     ├─ sukces           ─► active, expiresAt = createdAt + HOLD_MS
     ├─ UnavailableError ─► unavailable
     │                        • był to nasz żywy hold (luka) → retry za LOST_RETRY_MS (5 min) + notify
-    │                        • nowy dzień, sprzedane        → retry za UNAVAILABLE_RETRY_MS (12 h)
+    │                        • nowy dzień, sprzedane        → retry za UNAVAILABLE_RETRY_MS (1 s)
     └─ inny błąd        ─► failed, attempts++, retry za FAILED_RETRY_MS (1 h); notify do MAX_ATTEMPTS
         │
         ▼  (data wypadła z okna)
@@ -82,7 +82,8 @@ już wygasł. Brak strony „moje rezerwacje”, więc `expiresAt = createdAt + 
 | `PORT` | port panelu web (Railway wstrzykuje sam; lokalnie domyślnie 8080) |
 | `UI_TOKEN` | jeśli ustawione, panel wymaga `?token=…` (chroń, gdy domena publiczna) |
 | `GUESTS_MIN` / `GUESTS_MAX` | zakres liczby gości w zakładce „Przypisanie gości" (domyślnie 15 / 25; niezależne od `QUANTITY`) |
-| `LEAD_DAYS` / `HORIZON_DAYS` | okno: od dziś+`LEAD` do dziś+`HORIZON` (domyślnie 2 / 21) |
+| `DATE_FROM` / `DATE_TO` | **wymagane** — stałe okno dat `YYYY-MM-DD` (włącznie); bez nich worker nie startuje |
+| `LEAD_DAYS` | daty bliższe niż dziś+`LEAD_DAYS` wypadają z okna (domyślnie 2) |
 | `WEEKDAYS` | które dni tygodnia, `0`=niedz .. `6`=sob (domyślnie wszystkie) |
 | `SKIP_DATES` | lista `YYYY-MM-DD` po przecinku — dni zamknięcia / święta |
 | `SLOTS_PER_DAY` | ile osobnych rezerwacji na dobę, w różnych godzinach (domyślnie 1) |
@@ -91,9 +92,9 @@ już wygasł. Brak strony „moje rezerwacje”, więc `expiresAt = createdAt + 
 | `QUANTITY` / `WITH_GUIDE` | biletów na jedną rezerwację / bilet przewodnika |
 | `CREATE_BUDGET` | ile rezerwacji odtwarzać/tworzyć na przebieg (domyślnie 5) |
 | `HOLD_MS` | zakładany czas życia holdu (domyślnie 5 h) |
-| `RECREATE_GRACE_MS` | ile odczekać po wygaśnięciu przed odtworzeniem (domyślnie 60 s) |
+| `RECREATE_GRACE_MS` | ile odczekać po wygaśnięciu przed odtworzeniem (domyślnie 1 s) |
 | `MIN_SLEEP_MS` / `MAX_SLEEP_MS` | granice dynamicznego snu workera (60 s / 15 min) |
-| `LOST_RETRY_MS` / `UNAVAILABLE_RETRY_MS` / `FAILED_RETRY_MS` | backoff: stracone w luce / sprzedane / błąd (5 min / 12 h / 1 h) |
+| `LOST_RETRY_MS` / `UNAVAILABLE_RETRY_MS` / `FAILED_RETRY_MS` | backoff: stracone w luce / sprzedane / błąd (5 min / 1 s / 1 h) |
 | `MIDNIGHT_WINDOW_MS` | ile po północy przebiegi biorą nowe daty pierwsze, od najpóźniejszej (domyślnie 5 min) |
 | `MAX_ATTEMPTS` | po tylu błędach technicznych z rzędu → `failed` |
 
@@ -104,7 +105,7 @@ Pełna lista z domyślnymi → [`.env.example`](.env.example) i [`src/config.ts`
 Nie ma listy dat do edycji — wszystko wynika z `POLICY`. Zmienne środowiskowe,
 bez redeployu kodu:
 
-- więcej dni: `HORIZON_DAYS=30`
+- inne dni: `DATE_FROM=2027-01-10`, `DATE_TO=2027-02-15`
 - więcej rezerwacji dziennie: `SLOTS_PER_DAY=3` (wymaga ≥3 różnych terminów
   z `QUANTITY` miejscami w oknie `TIME_FROM–TIME_TO`; brakujące → `unavailable`)
 
@@ -112,7 +113,7 @@ W kolejnym cyklu `reconcile()` widzi nowe pozycje bez rekordu i je dokłada — 
 `CREATE_BUDGET` na cykl. Zwężenie okna / mniejszy `SLOTS_PER_DAY` / `SKIP_DATES`
 → `reconcile()` kasuje rekordy, które wypadły, i przestaje je utrzymywać.
 
-**Zaczynaj od małego `HORIZON_DAYS` (14–30)** i poszerzaj, gdy działa stabilnie —
+**Zaczynaj od wąskiego okna `DATE_FROM`–`DATE_TO` (14–30 dni)** i poszerzaj, gdy działa stabilnie —
 90 dni × `QUANTITY` biletów w trwałych, nieopłaconych holdach to duże, stałe
 obciążenie systemu muzeum i realne ryzyko blokady konta.
 
@@ -143,7 +144,7 @@ Zrzuty ekranu i HTML **tylko przy błędach** lądują w `logs/`.
    1–2, `DEBUG=true deno task reserve-test`. Utworzy realny ~5 h hold (wygaśnie sam).
 5. **Reconciler + odtwarzanie w kilka minut** — małe okno i skrócone timery:
    ```bash
-   HORIZON_DAYS=4 CREATE_BUDGET=2 HOLD_MS=180000 RECREATE_GRACE_MS=10000 \
+   DATE_FROM=2027-01-10 DATE_TO=2027-01-13 CREATE_BUDGET=2 HOLD_MS=180000 RECREATE_GRACE_MS=10000 \
    MIN_SLEEP_MS=15000 MAX_SLEEP_MS=60000 DEBUG=true deno task worker
    ```
    Przebieg 1–2 tworzą holdy (po 2), po ~3 min pierwsze wygasają → worker budzi
@@ -155,7 +156,7 @@ Zrzuty ekranu i HTML **tylko przy błędach** lądują w `logs/`.
 ## Deployment na Railway
 
 - Start: `deno run --unstable-kv --allow-net --allow-read --allow-env --allow-write --allow-run --allow-sys worker.ts`
-- Ustaw `LOGIN`, `PASSWORD`, `KV_PATH=/data/kv.sqlite` (+ ew. `HORIZON_DAYS`, `WEEKDAYS`, `SKIP_DATES`).
+- Ustaw `LOGIN`, `PASSWORD`, `KV_PATH=/data/kv.sqlite` `DATE_FROM`, `DATE_TO` (+ ew. `WEEKDAYS`, `SKIP_DATES`).
 - **Podepnij Volume pod `/data`** — bez tego stan KV ginie przy każdym redeployu
   (po restarcie worker zrobiłby drugi komplet holdów obok wciąż żywych).
   Volume dodaje się z kanwy projektu (prawy klik / `Cmd+K` → Volume), nie z Settings.
