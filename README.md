@@ -74,7 +74,9 @@ już wygasł. Brak strony „moje rezerwacje”, więc `expiresAt = createdAt + 
 
 | Zmienna | Opis |
 | --- | --- |
-| `LOGIN` / `PASSWORD` | konto `bilety.mhk.pl` (wymagane) |
+| `LOGIN` / `PASSWORD` | konto nr 1 `bilety.mhk.pl` (wymagane) |
+| `LOGIN_2` / `PASSWORD_2` … `LOGIN_20` / `PASSWORD_20` | kolejne konta (opcjonalne). Worker zostaje na bieżącym koncie; gdy strona **odrzuci logowanie**, konto jest trwale wyłączane (KV) i bierze następne wg numeru. Błędy sieci/timeouty kont nie wyłączają. Konto holdu / ostatniej próby widać w `dump` (`konto=#N login`). Ponowne włączenie: `deno task accounts reset <login\|all>` |
+| `TELEGRAM_ENABLED` | `true` = wysyłaj powiadomienia na Telegram (domyślnie wyłączone) |
 | `KV_PATH` | plik Deno KV (SQLite; katalog tworzony sam). Domyślnie `./.data/kv.sqlite`. **Na Railway: `/data/kv.sqlite` + Volume pod `/data`** |
 | `DEBUG` | `true` → widoczny Chrome + slowMo (na serwerze nie ustawiać) |
 | `TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID` | powiadomienia o błędach na Telegram (opcjonalne) |
@@ -124,6 +126,7 @@ deno task worker        # długo żyjący worker (reconcile + dynamiczny sen)
 deno task reserve-test  # jednorazowy test jednego holdu (scraper.ts, TEST_SPEC)
 deno task dump          # podgląd stanu KV + linia zbiorcza
 deno task forget <id>   # usuń pojedynczy rekord z KV (id = schindler-YYYY-MM-DD#N)
+deno task accounts      # stan kont; `accounts reset <login|all>` włącza wyłączone
 deno task check         # typecheck
 ```
 

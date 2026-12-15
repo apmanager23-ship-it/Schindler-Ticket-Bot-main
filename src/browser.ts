@@ -3,7 +3,14 @@
 // ---------------------------------------------------------------------
 
 import { chromium } from 'npm:playwright';
-import { DEBUG, LOGIN, LOGIN_URL, PASSWORD } from './config.ts';
+import { Account, accountLabel, ACCOUNTS, DEBUG, LOGIN_URL } from './config.ts';
+import {
+  getCurrentAccount,
+  listAccountStates,
+  putAccountState,
+  setCurrentAccount,
+} from './store.ts';
+import { notify } from './notify.ts';
 
 export async function launch() {
   const browser = await chromium.launch({
@@ -20,7 +27,27 @@ export async function launch() {
   });
   const context = await browser.newContext();
   const page = await context.newPage();
-  return { browser, context, page };
+
+  // Diagnostyka: kiedy i dlaczego przegladarka znika w trakcie przebiegu.
+  // closing=true ustawia worker tuz przed wlasnym browser.close().
+  const session = { browser, context, page, closing: false };
+  const mem = () => {
+    try {
+      const m = Deno.systemMemoryInfo();
+      const free = m.available || m.free;
+      return `RAM wolne ${Math.round(free / 1048576)} / ${Math.round(m.total / 1048576)} MB`;
+    } catch (_) {
+      return 'RAM ?';
+    }
+  };
+  browser.on('disconnected', () => {
+    if (session.closing) return;
+    console.error(`[browser] ROZLACZONA nieoczekiwanie ${new Date().toISOString()} (${mem()})`);
+  });
+  page.on('crash', () => {
+    console.error(`[browser] karta PADLA (crash) ${new Date().toISOString()} (${mem()})`);
+  });
+  return session;
 }
 
 export async function hideLoading(page: any) {
@@ -35,13 +62,16 @@ async function isLoggedIn(page: any): Promise<boolean> {
     .catch(() => false);
 }
 
-// Loguje tylko, jesli sesja nie jest juz aktywna. Wolane na starcie kazdego cyklu.
-export async function ensureLoggedIn(page: any) {
-  await page.goto(LOGIN_URL, { waitUntil: 'networkidle' });
-  if (await isLoggedIn(page)) return;
+// Strona odrzucila logowanie (formularz wrocil) — wina konta, nie sieci.
+export class LoginRejectedError extends Error {}
 
-  await page.fill('#login-email', LOGIN);
-  await page.fill('#login-haslo', PASSWORD);
+async function loginAs(page: any, acc: Account) {
+  await page.context().clearCookies().catch(() => {});
+  await page.goto(LOGIN_URL, { waitUntil: 'networkidle' });
+  if (await isLoggedIn(page)) return; // swiezy kontekst — w praktyce nie wystepuje
+
+  await page.fill('#login-email', acc.login);
+  await page.fill('#login-haslo', acc.password);
   await Promise.all([
     page.waitForLoadState('networkidle').catch(() => {}),
     page.click('#login-submit'),
@@ -53,8 +83,74 @@ export async function ensureLoggedIn(page: any) {
         els.map((e) => (e.textContent || '').trim()).filter(Boolean).join(' | '),
       )
       .catch(() => '');
-    throw new Error(`Logowanie nie powiodlo sie${err ? ` (${err})` : ''}.`);
+    throw new LoginRejectedError(
+      `Logowanie nie powiodlo sie${err ? ` (${err})` : ''}.`,
+    );
   }
+}
+
+// Loguje na biezace konto; gdy strona je odrzuci — trwale je wylacza (KV)
+// i probuje kolejnych wg numeru. Bledy sieci/timeouty NIE wylaczaja konta
+// (przebieg konczy sie bledem, jak dotad). Zwraca konto, na ktorym jestesmy.
+export async function ensureLoggedIn(page: any): Promise<Account> {
+  const current = await getCurrentAccount();
+  const states = new Map(
+    (await listAccountStates()).map((s) => [s.login, s]),
+  );
+  const enabled = ACCOUNTS.filter((a) => !states.get(a.login)?.disabled);
+  // najpierw biezace (jesli dalej wlaczone), potem reszta wg numeru
+  const order = [
+    ...enabled.filter((a) => a.login === current),
+    ...enabled.filter((a) => a.login !== current),
+  ];
+
+  if (order.length === 0) {
+    throw new Error(
+      `Brak dzialajacego konta — wszystkie (${ACCOUNTS.length}) wylaczone po odrzuconym logowaniu. ` +
+        'Sprawdz konta i zresetuj: deno task accounts reset <login|all>.',
+    );
+  }
+
+  for (const acc of order) {
+    try {
+      await loginAs(page, acc);
+    } catch (e) {
+      if (!(e instanceof LoginRejectedError)) throw e;
+      await putAccountState({
+        login: acc.login,
+        disabled: true,
+        disabledAt: new Date().toISOString(),
+        reason: e.message,
+        lastLoginAt: states.get(acc.login)?.lastLoginAt ?? null,
+      });
+      await notify(
+        `Konto ${accountLabel(acc.login)} wylaczone: ${e.message} Probuje nastepnego.`,
+      );
+      continue;
+    }
+
+    await putAccountState({
+      login: acc.login,
+      disabled: false,
+      disabledAt: null,
+      reason: null,
+      lastLoginAt: new Date().toISOString(),
+    });
+    if (acc.login !== current) {
+      await setCurrentAccount(acc.login);
+      if (current) {
+        await notify(
+          `Przelaczono konto: ${accountLabel(current)} -> ${accountLabel(acc.login)}.`,
+        );
+      }
+    }
+    console.log(`[login] zalogowano: ${accountLabel(acc.login)}`);
+    return acc;
+  }
+
+  throw new Error(
+    'Logowanie odrzucone na wszystkich pozostalych kontach — wszystkie wylaczone.',
+  );
 }
 
 // Zrzut ekranu + HTML do logs/ — wywolywane tylko przy bledach.

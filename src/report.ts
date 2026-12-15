@@ -4,8 +4,23 @@
 //  zrzutu na Telegram — patrz DEBUG_DUMP_NOTIFY w worker.ts.
 // ---------------------------------------------------------------------
 
-import { dateWindow, desiredSpecs } from './config.ts';
-import { listRecords, ReservationStatus } from './store.ts';
+import { accountLabel, ACCOUNTS, dateWindow, desiredSpecs } from './config.ts';
+import {
+  getCurrentAccount,
+  listAccountStates,
+  listRecords,
+  ReservationStatus,
+} from './store.ts';
+
+// ISO -> "2026-12-15 17:30" (Warsaw)
+function fmt(iso: string | null): string {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleString('sv-SE', {
+    timeZone: 'Europe/Warsaw',
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+}
 
 // Etykiety statusow po polsku (wartosc w KV zostaje ang. — bez migracji).
 export const STATUS_PL: Record<ReservationStatus, string> = {
@@ -38,7 +53,7 @@ export async function renderDump(): Promise<string> {
     lines.push(
       `${r.spec.date} ${(r.bookedTime ?? '--:--')}  #${r.spec.slot}  ` +
         `${STATUS_PL[r.status].padEnd(12)} ${(r.siteRef ?? '—').padEnd(14)} ` +
-        `wygasa: ${exp.padStart(8)}  proby=${r.attempts}` +
+        `wygasa: ${exp.padStart(8)}  proby=${r.attempts}  konto=${accountLabel(r.account)}` +
         (r.lastError ? `  (${r.lastError.slice(0, 60)})` : ''),
     );
   }
@@ -66,6 +81,27 @@ export async function renderDump(): Promise<string> {
         ? ` | najblizsze wygasniecie za ${Math.round(nextExp / 60000)} min`
         : ''),
   );
+
+  // konta: biezace / wlaczone / wylaczone (+ powod)
+  const current = await getCurrentAccount();
+  const states = new Map((await listAccountStates()).map((s) => [s.login, s]));
+  lines.push('\nkonta:');
+  for (const a of ACCOUNTS) {
+    const s = states.get(a.login);
+    const held = recs.filter(
+      (r) =>
+        r.account === a.login && r.status === 'active' && r.expiresAt &&
+        Date.parse(r.expiresAt) > now,
+    ).length;
+    const state = s?.disabled
+      ? `WYLACZONE od ${fmt(s.disabledAt)} — ${s.reason ?? ''}`
+      : a.login === current
+      ? `biezace (ostatnie logowanie ${fmt(s?.lastLoginAt ?? null)})`
+      : s?.lastLoginAt
+      ? `wlaczone (ostatnie logowanie ${fmt(s.lastLoginAt)})`
+      : 'wlaczone (jeszcze nieuzywane)';
+    lines.push(`  ${accountLabel(a.login).padEnd(30)} aktywne holdy: ${held}  ${state}`);
+  }
 
   return lines.join('\n');
 }

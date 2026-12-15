@@ -9,23 +9,26 @@
 // ---------------------------------------------------------------------
 
 import {
+  accountLabel,
+  ACCOUNTS,
   dateWindowError,
-  LOGIN,
   MAX_SLEEP_MS,
   MIN_SLEEP_MS,
   nextMidnightWarsawMs,
-  PASSWORD,
 } from './src/config.ts';
 import { ensureLoggedIn, launch } from './src/browser.ts';
-import { reconcile } from './src/reserve.ts';
+import { BrowserGoneError, reconcile } from './src/reserve.ts';
 import { notify, notifyRaw } from './src/notify.ts';
 import { renderDump } from './src/report.ts';
 import { startWeb } from './src/web.ts';
 
-if (!LOGIN || !PASSWORD) {
-  console.error('❌ Brak LOGIN / PASSWORD w zmiennych srodowiskowych.');
+if (ACCOUNTS.length === 0) {
+  console.error('❌ Brak kont — ustaw LOGIN / PASSWORD (i ew. LOGIN_2 / PASSWORD_2 ...).');
   Deno.exit(1);
 }
+console.log(
+  `[worker] konta: ${ACCOUNTS.map((a) => accountLabel(a.login)).join(', ')}`,
+);
 const windowErr = dateWindowError();
 if (windowErr) {
   console.error(`❌ Stale okno dat: ${windowErr}`);
@@ -71,8 +74,12 @@ while (!stopping) {
 
   try {
     session = await launch();
-    await ensureLoggedIn(session.page);
-    const { moreWork, nextWakeAt } = await reconcile(session.page);
+    const account = await ensureLoggedIn(session.page);
+    const { moreWork, nextWakeAt } = await reconcile(
+      session.page,
+      account.login,
+      () => stopping,
+    );
 
     if (moreWork) {
       ms = MIN_SLEEP_MS;
@@ -92,11 +99,22 @@ while (!stopping) {
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    console.error('[worker] przebieg przerwany bledem:', msg);
-    await notify(`worker: ${msg}`);
+    if (stopping) {
+      // zatrzymanie kontenera (redeploy) — oczekiwane, bez powiadomienia
+      console.log(`[worker] przebieg przerwany przez zatrzymanie: ${msg.split('\n')[0]}`);
+    } else if (e instanceof BrowserGoneError) {
+      console.error(`[worker] przegladarka padla — przebieg przerwany, rekordy bez zmian: ${msg}`);
+      await notify(`worker: ${msg}`);
+    } else {
+      console.error('[worker] przebieg przerwany bledem:', msg);
+      await notify(`worker: ${msg}`);
+    }
     ms = MIN_SLEEP_MS;
   } finally {
-    if (session) await session.browser.close().catch(() => {});
+    if (session) {
+      session.closing = true;
+      await session.browser.close().catch(() => {});
+    }
   }
 
   if (stopping) break;

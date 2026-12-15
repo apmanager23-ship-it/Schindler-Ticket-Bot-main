@@ -22,6 +22,7 @@
 // ---------------------------------------------------------------------
 
 import {
+  accountLabel,
   CREATE_BUDGET_PER_CYCLE,
   dateWindow,
   desiredSpecs,
@@ -57,7 +58,31 @@ interface Task {
   key: number; // sort w obrebie tier (ms)
 }
 
-export async function reconcile(page: any): Promise<ReconcileResult> {
+// Przegladarka zamknieta / padla albo worker dostal sygnal zatrzymania —
+// przebieg przerwany, rekordy NIE dostaja statusu "blad".
+export class BrowserGoneError extends Error {}
+
+const GONE_RE =
+  /Target page, context or browser has been closed|Target crashed|Browser has been closed|browser has disconnected/i;
+
+function browserGone(page: any, msg: string, shouldStop: () => boolean): boolean {
+  if (shouldStop()) return true;
+  if (GONE_RE.test(msg)) return true;
+  try {
+    if (page.isClosed()) return true;
+    const browser = page.context().browser();
+    if (browser && !browser.isConnected()) return true;
+  } catch (_) {
+    return true;
+  }
+  return false;
+}
+
+export async function reconcile(
+  page: any,
+  account: string, // login konta, na ktorym dziala ten przebieg
+  shouldStop: () => boolean = () => false, // sygnal zatrzymania workera
+): Promise<ReconcileResult> {
   const specs = desiredSpecs();
   if (specs.length === 0) {
     console.error(
@@ -184,10 +209,14 @@ export async function reconcile(page: any): Promise<ReconcileResult> {
   let processed = 0;
 
   for (const task of tasks) {
+    if (shouldStop()) {
+      console.log('[reconcile] zatrzymanie workera — przerywam przebieg');
+      break;
+    }
     const generic = !task.rec?.bookedTime;
     const soldMsg = soldOut.get(task.spec.date);
     if (generic && soldMsg !== undefined) {
-      await markSoldOut(task, now, soldMsg);
+      await markSoldOut(task, now, soldMsg, account);
       skipped++;
       processed++;
       continue;
@@ -198,7 +227,7 @@ export async function reconcile(page: any): Promise<ReconcileResult> {
       usedByDate.set(task.spec.date, new Set());
     }
     const used = usedByDate.get(task.spec.date)!;
-    const res = await recreateOne(page, task, now, used);
+    const res = await recreateOne(page, task, now, used, account, shouldStop);
     spent++;
     processed++;
     if (res.booked) used.add(res.booked);
@@ -216,7 +245,12 @@ export async function reconcile(page: any): Promise<ReconcileResult> {
 
 // Slot bez przypietej godziny na dniu, ktory w tym przebiegu okazal sie
 // wyprzedany — zapis jak po nieudanej probie, ale bez wchodzenia na strone.
-async function markSoldOut(task: Task, now: number, msg: string) {
+async function markSoldOut(
+  task: Task,
+  now: number,
+  msg: string,
+  account: string,
+) {
   const { spec, rec } = task;
   await putRecord({
     id: spec.id,
@@ -233,6 +267,7 @@ async function markSoldOut(task: Task, now: number, msg: string) {
     lastError: msg,
     lastRefreshAt: new Date().toISOString(),
     nextAttemptAt: new Date(now + UNAVAILABLE_RETRY_MS).toISOString(),
+    account,
   });
 }
 
@@ -241,6 +276,8 @@ async function recreateOne(
   task: Task,
   now: number,
   usedTimes: Set<string>,
+  account: string,
+  shouldStop: () => boolean,
 ): Promise<{ booked: string | null; noSlot: string | null }> {
   const { spec, rec } = task;
   const label = `${spec.date}#${spec.slot}`;
@@ -272,14 +309,25 @@ async function recreateOne(
       lastError: null,
       lastRefreshAt: new Date().toISOString(),
       nextAttemptAt: null,
+      account,
     });
     console.log(
-      `[reconcile] OK ${label}: ${hold.bookedTime}, do zaplaty ${hold.amount}`,
+      `[reconcile] OK ${label}: ${hold.bookedTime}, do zaplaty ${hold.amount}, konto ${accountLabel(account)}`,
     );
     return { booked: hold.bookedTime, noSlot: null };
   } catch (e) {
-    const unavailable = e instanceof UnavailableError;
     const msg = e instanceof Error ? e.message : String(e);
+
+    // Przegladarka padla / zatrzymanie kontenera — to nie wina terminu.
+    // Przywroc rekord sprzed proby (bez backoffu) i przerwij caly przebieg.
+    if (browserGone(page, msg, shouldStop)) {
+      if (rec) await putRecord(rec);
+      throw new BrowserGoneError(
+        `${label}: przegladarka niedostepna${shouldStop() ? ' (zatrzymanie workera)' : ''} — ${msg.split('\n')[0]}`,
+      );
+    }
+
+    const unavailable = e instanceof UnavailableError;
     const attempts = unavailable ? 0 : (rec?.attempts ?? 0) + 1;
     const backoff = !unavailable
       ? FAILED_RETRY_MS
@@ -302,17 +350,26 @@ async function recreateOne(
       lastError: msg,
       lastRefreshAt: new Date().toISOString(),
       nextAttemptAt: new Date(now + backoff).toISOString(),
+      account,
     });
 
     if (unavailable) {
       console.log(
-        `[reconcile] ${label}: brak miejsc${wasHeld ? ' (stracone w luce)' : ''} — ${msg}`,
+        `[reconcile] ${label}: brak miejsc${wasHeld ? ' (stracone w luce)' : ''} [konto ${accountLabel(account)}] — ${msg}`,
       );
-      if (wasHeld) await notify(`Stracono miejsca ${spec.id}: ${msg}`);
+      if (wasHeld) {
+        await notify(
+          `Stracono miejsca ${spec.id} [konto ${accountLabel(account)}]: ${msg}`,
+        );
+      }
     } else {
-      console.error(`[reconcile] ${label}: blad — ${msg}`);
+      console.error(
+        `[reconcile] ${label}: blad [konto ${accountLabel(account)}] — ${msg}`,
+      );
       if (attempts <= MAX_ATTEMPTS) {
-        await notify(`Nie odtworzono ${spec.id}, proba ${attempts}: ${msg}`);
+        await notify(
+          `Nie odtworzono ${spec.id} [konto ${accountLabel(account)}], proba ${attempts}: ${msg}`,
+        );
       }
     }
     return {

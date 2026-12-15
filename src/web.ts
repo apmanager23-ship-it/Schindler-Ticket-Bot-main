@@ -10,6 +10,7 @@
 //  dotyczy tez zapisu (POST).
 // ---------------------------------------------------------------------
 
+import { accountLabel } from './config.ts';
 import { renderDump } from './report.ts';
 import {
   getGuests,
@@ -88,7 +89,8 @@ async function guestPage(): Promise<string> {
     .map((r) => {
       const t = r.bookedTime ?? '--:--';
       const nr = r.siteRef ?? '(brak nr)';
-      return `<option value="${esc(r.id)}">${r.spec.date} ${t} — ${esc(nr)}</option>`;
+      const acc = r.account ? ` — konto ${esc(accountLabel(r.account))}` : '';
+      return `<option value="${esc(r.id)}">${r.spec.date} ${t} — ${esc(nr)}${acc}</option>`;
     })
     .join('');
 

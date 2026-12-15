@@ -26,6 +26,18 @@ export interface ReservationRecord {
   lastError: string | null;
   lastRefreshAt: string | null; // ISO — ostatnia proba (udana lub nie)
   nextAttemptAt: string | null; // ISO — nie probuj wczesniej (backoff unavailable/failed)
+  // login konta, na ktorym jest hold (active) albo byla ostatnia proba;
+  // opcjonalne — rekordy sprzed wielu kont go nie maja
+  account?: string | null;
+}
+
+// Stan konta logowania. Klucz: ["account", <login>]
+export interface AccountState {
+  login: string;
+  disabled: boolean; // strona odrzucila logowanie — nie probujemy wiecej
+  disabledAt: string | null; // ISO
+  reason: string | null;
+  lastLoginAt: string | null; // ISO — ostatnie udane logowanie
 }
 
 // Dane gosci przypisane do rezerwacji (panel web -> pozniej platna rezerwacja).
@@ -99,4 +111,39 @@ export async function putGuests(id: string, g: GuestSet): Promise<void> {
 
 export async function deleteGuests(id: string): Promise<void> {
   await (await kv()).delete([...GPREFIX, id]);
+}
+
+// --- konta ---
+
+const APREFIX = ['account'] as const;
+const CURRENT_KEY = ['account-current'] as const;
+
+export async function getAccountState(login: string): Promise<AccountState | null> {
+  return (await (await kv()).get<AccountState>([...APREFIX, login])).value;
+}
+
+export async function putAccountState(s: AccountState): Promise<void> {
+  await (await kv()).set([...APREFIX, s.login], s);
+}
+
+export async function listAccountStates(): Promise<AccountState[]> {
+  const out: AccountState[] = [];
+  for await (
+    const entry of (await kv()).list<AccountState>({ prefix: [...APREFIX] })
+  ) {
+    out.push(entry.value);
+  }
+  return out;
+}
+
+export async function deleteAccountState(login: string): Promise<void> {
+  await (await kv()).delete([...APREFIX, login]);
+}
+
+export async function getCurrentAccount(): Promise<string | null> {
+  return (await (await kv()).get<string>([...CURRENT_KEY])).value;
+}
+
+export async function setCurrentAccount(login: string): Promise<void> {
+  await (await kv()).set([...CURRENT_KEY], login);
 }

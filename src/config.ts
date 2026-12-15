@@ -6,6 +6,33 @@ export const DEBUG = Deno.env.get('DEBUG') === 'true';
 export const LOGIN = Deno.env.get('LOGIN') ?? '';
 export const PASSWORD = Deno.env.get('PASSWORD') ?? '';
 
+// Konta: #1 = LOGIN/PASSWORD, kolejne LOGIN_2/PASSWORD_2 .. LOGIN_20/PASSWORD_20
+// (luki dozwolone). Worker loguje sie na biezace konto; gdy strona odrzuci
+// logowanie, konto jest trwale wylaczane i bierze nastepne.
+export interface Account {
+  idx: number; // numer konta (1 = LOGIN/PASSWORD)
+  login: string;
+  password: string;
+}
+
+export const ACCOUNTS: Account[] = (() => {
+  const out: Account[] = [];
+  for (let i = 1; i <= 20; i++) {
+    const sfx = i === 1 ? '' : `_${i}`;
+    const login = (Deno.env.get(`LOGIN${sfx}`) ?? '').trim();
+    const password = Deno.env.get(`PASSWORD${sfx}`) ?? '';
+    if (login && password) out.push({ idx: i, login, password });
+  }
+  return out;
+})();
+
+// "#2 jan@x.pl" — do logow / dumpa; nieznany login (konto usuniete z env) bez numeru
+export function accountLabel(login: string | null | undefined): string {
+  if (!login) return '—';
+  const acc = ACCOUNTS.find((a) => a.login === login);
+  return acc ? `#${acc.idx} ${login}` : login;
+}
+
 // Plik Deno KV (SQLite) — tworzony sam, razem z katalogiem (patrz store.ts).
 // Lokalnie: domyslnie ./.data/kv.sqlite (gitignorowane).
 // Na Railway: KV_PATH=/data/kv.sqlite + podepnij Volume pod /data.
