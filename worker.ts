@@ -1,22 +1,29 @@
 // ---------------------------------------------------------------------
 //  Dlugo zyjacy worker.
-//  Przebieg: launch przegladarki -> login -> reconcile() -> ZAMKNIECIE
-//  przegladarki -> dynamiczny sen do najblizszego wygasniecia rekordu,
-//  w granicach [MIN_SLEEP_MS, MAX_SLEEP_MS].
-//  Przegladarka NIE zyje podczas snu — w spoczynku zostaje tylko Deno
-//  (~50 MB), zamiast ~200-400 MB cieplego Chromium.
+//  Jedna przegladarka + sesja zyja miedzy przebiegami (start na poczatku,
+//  odtworzenie gdy zniknie lub padnie, restart co BROWSER_RESTART_MS
+//  dla zwolnienia RAM — zawsze miedzy przebiegami).
+//  Przebieg: (sesja) -> login jesli trzeba -> reconcile() -> dynamiczny sen
+//  do najblizszego wygasniecia rekordu, w granicach [MIN_SLEEP_MS, MAX_SLEEP_MS].
 //  Jeden proces = brak potrzeby zewnetrznej blokady.
 // ---------------------------------------------------------------------
 
 import {
   accountLabel,
   ACCOUNTS,
+  BROWSER_RESTART_MS,
   dateWindowError,
   MAX_SLEEP_MS,
   MIN_SLEEP_MS,
   nextMidnightWarsawMs,
 } from './src/config.ts';
-import { ensureLoggedIn, launch } from './src/browser.ts';
+import {
+  browserDead,
+  closeSession,
+  ensureSessionLoggedIn,
+  launch,
+  Session,
+} from './src/browser.ts';
 import { BrowserGoneError, reconcile } from './src/reserve.ts';
 import { notify, notifyRaw } from './src/notify.ts';
 import { renderDump } from './src/report.ts';
@@ -67,14 +74,25 @@ async function sleep(ms: number) {
 
 console.log('[worker] start');
 
+let session: Session | undefined;
+
 while (!stopping) {
   const t0 = Date.now();
   let ms = MIN_SLEEP_MS;
-  let session: Awaited<ReturnType<typeof launch>> | undefined;
+  let dropSession = false; // po bledzie zamykamy przegladarke (nastepny przebieg da nowa)
 
   try {
-    session = await launch();
-    const account = await ensureLoggedIn(session.page);
+    if (session && browserDead(session)) {
+      console.error('[worker] przegladarka niedostepna — tworze nowa');
+      await closeSession(session);
+      session = undefined;
+    } else if (session && Date.now() - session.startedAt > BROWSER_RESTART_MS) {
+      console.log('[worker] planowy restart przegladarki (zwolnienie RAM)');
+      await closeSession(session);
+      session = undefined;
+    }
+    if (!session) session = await launch();
+    const account = await ensureSessionLoggedIn(session);
     const { moreWork, nextWakeAt } = await reconcile(
       session.page,
       account.login,
@@ -109,12 +127,13 @@ while (!stopping) {
       console.error('[worker] przebieg przerwany bledem:', msg);
       await notify(`worker: ${msg}`);
     }
+    dropSession = true;
     ms = MIN_SLEEP_MS;
-  } finally {
-    if (session) {
-      session.closing = true;
-      await session.browser.close().catch(() => {});
-    }
+  }
+
+  if (dropSession && session) {
+    await closeSession(session);
+    session = undefined;
   }
 
   if (stopping) break;
@@ -137,5 +156,6 @@ while (!stopping) {
   await sleep(ms);
 }
 
+if (session) await closeSession(session);
 console.log('[worker] zatrzymany');
 Deno.exit(0);

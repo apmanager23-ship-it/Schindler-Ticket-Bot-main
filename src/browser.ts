@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------
 
 import { chromium } from 'npm:playwright';
-import { Account, accountLabel, ACCOUNTS, DEBUG, LOGIN_URL, PROXY } from './config.ts';
+import { Account, accountLabel, ACCOUNTS, DEBUG, GROUP_URL, LOGIN_URL, PROXY } from './config.ts';
 import {
   getCurrentAccount,
   listAccountStates,
@@ -32,7 +32,14 @@ export async function launch() {
 
   // Diagnostyka: kiedy i dlaczego przegladarka znika w trakcie przebiegu.
   // closing=true ustawia worker tuz przed wlasnym browser.close().
-  const session = { browser, context, page, closing: false };
+  const session = {
+    browser,
+    context,
+    page,
+    closing: false,
+    startedAt: Date.now(),
+    account: null as string | null, // login konta zalogowanego w tej sesji
+  };
   const mem = () => {
     try {
       const m = Deno.systemMemoryInfo();
@@ -50,6 +57,40 @@ export async function launch() {
     console.error(`[browser] karta PADLA (crash) ${new Date().toISOString()} (${mem()})`);
   });
   return session;
+}
+
+export type Session = Awaited<ReturnType<typeof launch>>;
+
+// Przegladarka zamknieta / odlaczona / karta padla.
+export function browserDead(session: Session): boolean {
+  try {
+    return session.page.isClosed() || !session.browser.isConnected();
+  } catch (_) {
+    return true;
+  }
+}
+
+export async function closeSession(session: Session) {
+  session.closing = true;
+  await session.browser.close().catch(() => {});
+}
+
+// Sesja trwala: pomija logowanie, gdy nadal jestesmy zalogowani na biezace
+// konto; inaczej pelne ensureLoggedIn (wylaczanie / przelaczanie kont).
+export async function ensureSessionLoggedIn(session: Session): Promise<Account> {
+  const current = await getCurrentAccount();
+  if (session.account && session.account === current) {
+    const acc = ACCOUNTS.find((a) => a.login === current);
+    const states = new Map((await listAccountStates()).map((s) => [s.login, s]));
+    if (acc && !states.get(acc.login)?.disabled) {
+      await session.page.goto(GROUP_URL, { waitUntil: 'networkidle' });
+      if (await isLoggedIn(session.page)) return acc;
+      console.log('[login] sesja wygasla — loguje ponownie');
+    }
+  }
+  const acc = await ensureLoggedIn(session.page);
+  session.account = acc.login;
+  return acc;
 }
 
 export async function hideLoading(page: any) {

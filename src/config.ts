@@ -52,6 +52,12 @@ export const PROXY: { server: string; username: string; password: string } | nul
     };
   })();
 
+// Co ile ms restartowac przegladarke (zwolnienie RAM). Restart tylko MIEDZY
+// przebiegami; w miedzyczasie jedna przegladarka i sesja zyja caly czas.
+export const BROWSER_RESTART_MS = Number(
+  Deno.env.get('BROWSER_RESTART_MS') ?? 60 * 60_000,
+);
+
 // Plik Deno KV (SQLite) — tworzony sam, razem z katalogiem (patrz store.ts).
 // Lokalnie: domyslnie ./.data/kv.sqlite (gitignorowane).
 // Na Railway: KV_PATH=/data/kv.sqlite + podepnij Volume pod /data.
