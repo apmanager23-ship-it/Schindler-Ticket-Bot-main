@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------
 
 import { chromium } from 'npm:playwright';
-import { Account, accountLabel, ACCOUNTS, DEBUG, LOGIN_URL } from './config.ts';
+import { Account, accountLabel, ACCOUNTS, DEBUG, LOGIN_URL, PROXY } from './config.ts';
 import {
   getCurrentAccount,
   listAccountStates,
@@ -24,7 +24,9 @@ export async function launch() {
       '--no-zygote',
     ],
     ...(DEBUG && { slowMo: 400 }),
+    ...(PROXY && { proxy: PROXY }),
   });
+  if (PROXY) console.log(`[browser] proxy: ${PROXY.server}`);
   const context = await browser.newContext();
   const page = await context.newPage();
 

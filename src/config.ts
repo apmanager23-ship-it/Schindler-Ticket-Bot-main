@@ -33,6 +33,25 @@ export function accountLabel(login: string | null | undefined): string {
   return acc ? `#${acc.idx} ${login}` : login;
 }
 
+// Proxy dla ruchu przegladarki (np. webshare.io): PROXY_URL=http://user:pass@ip:port/
+// Brak zmiennej = polaczenie bezposrednie. Playwright chce osobne pola, wiec parsujemy.
+export const PROXY: { server: string; username: string; password: string } | null =
+  (() => {
+    const raw = (Deno.env.get('PROXY_URL') ?? '').trim();
+    if (!raw) return null;
+    let u: URL;
+    try {
+      u = new URL(raw);
+    } catch (_) {
+      throw new Error('PROXY_URL nieprawidlowy — wymagane http://user:pass@host:port/');
+    }
+    return {
+      server: `${u.protocol}//${u.host}`,
+      username: decodeURIComponent(u.username),
+      password: decodeURIComponent(u.password),
+    };
+  })();
+
 // Plik Deno KV (SQLite) — tworzony sam, razem z katalogiem (patrz store.ts).
 // Lokalnie: domyslnie ./.data/kv.sqlite (gitignorowane).
 // Na Railway: KV_PATH=/data/kv.sqlite + podepnij Volume pod /data.
