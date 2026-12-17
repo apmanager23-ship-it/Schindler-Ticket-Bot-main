@@ -6,7 +6,7 @@ export const DEBUG = Deno.env.get('DEBUG') === 'true';
 export const LOGIN = Deno.env.get('LOGIN') ?? '';
 export const PASSWORD = Deno.env.get('PASSWORD') ?? '';
 
-// Konta: #1 = LOGIN/PASSWORD, kolejne LOGIN_2/PASSWORD_2 .. LOGIN_20/PASSWORD_20
+// Konta: #1 = LOGIN/PASSWORD, kolejne LOGIN_2/PASSWORD_2 .. LOGIN_100/PASSWORD_100
 // (luki dozwolone). Worker loguje sie na biezace konto; gdy strona odrzuci
 // logowanie, konto jest trwale wylaczane i bierze nastepne.
 export interface Account {
@@ -17,7 +17,7 @@ export interface Account {
 
 export const ACCOUNTS: Account[] = (() => {
   const out: Account[] = [];
-  for (let i = 1; i <= 20; i++) {
+  for (let i = 1; i <= 100; i++) {
     const sfx = i === 1 ? '' : `_${i}`;
     const login = (Deno.env.get(`LOGIN${sfx}`) ?? '').trim();
     const password = Deno.env.get(`PASSWORD${sfx}`) ?? '';

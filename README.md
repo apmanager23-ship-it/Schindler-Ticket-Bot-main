@@ -69,7 +69,7 @@ już wygasł. Brak strony „moje rezerwacje”, więc `expiresAt = createdAt + 
 | Zmienna | Opis |
 | --- | --- |
 | `LOGIN` / `PASSWORD` | konto nr 1 `bilety.mhk.pl` (wymagane) |
-| `LOGIN_2` / `PASSWORD_2` … `LOGIN_20` / `PASSWORD_20` | kolejne konta (opcjonalne). Worker zostaje na bieżącym koncie; gdy strona **odrzuci logowanie**, konto jest trwale wyłączane (KV) i bierze następne wg numeru. Błędy sieci/timeouty kont nie wyłączają. Konto holdu / ostatniej próby widać w `dump` (`konto=#N login`). Ponowne włączenie: `deno task accounts reset <login\|all>` |
+| `LOGIN_2` / `PASSWORD_2` … `LOGIN_100` / `PASSWORD_100` | kolejne konta (opcjonalne). Worker zostaje na bieżącym koncie; gdy strona **odrzuci logowanie**, konto jest trwale wyłączane (KV) i bierze następne wg numeru. Błędy sieci/timeouty kont nie wyłączają. Konto holdu / ostatniej próby widać w `dump` (`konto=#N login`). Ponowne włączenie: `deno task accounts reset <login\|all>` |
 | `TELEGRAM_ENABLED` | `true` = wysyłaj powiadomienia na Telegram (domyślnie wyłączone) |
 | `KV_PATH` | plik Deno KV (SQLite; katalog tworzony sam). Domyślnie `./.data/kv.sqlite`. **Na Railway: `/data/kv.sqlite` + Volume pod `/data`** |
 | `DEBUG` | `true` → widoczny Chrome + slowMo (na serwerze nie ustawiać) |
