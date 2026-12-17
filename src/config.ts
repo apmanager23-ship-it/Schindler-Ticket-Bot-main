@@ -98,6 +98,9 @@ export const MIN_SLEEP_MS = Number(Deno.env.get('MIN_SLEEP_MS') ?? 60_000);
 export const MAX_SLEEP_MS = Number(
   Deno.env.get('MAX_SLEEP_MS') ?? Deno.env.get('CYCLE_MS') ?? 15 * 60_000,
 );
+// Patrol dni z kompletem zywych holdow: co przebieg otwiera takie dni i sprawdza,
+// czy serwer nie zwolnil naszego slotu przed expiresAt. false = wylaczony.
+export const VERIFY_DAYS = (Deno.env.get('VERIFY_DAYS') ?? 'true') !== 'false';
 // Po tylu nieudanych probach (blad techniczny) z rzedu -> status "failed".
 export const MAX_ATTEMPTS = Number(Deno.env.get('MAX_ATTEMPTS') ?? 5);
 

@@ -16,7 +16,7 @@ bliższe niż `dziś+LEAD_DAYS` (strefa `Europe/Warsaw`); ich rekordy są kasowa
 wolne terminy (≥ `QUANTITY` miejsc, w oknie godzinowym), aż każdy dzień ma
 `SLOTS_PER_DAY` aktywnych holdów. Żywego holdu nie ruszamy; gdy wygaśnie, pozycja
 liczy się jako brak i dostaje **nowy, dowolny** wolny termin (niekoniecznie
-tę samą godzinę). Godziny zajęte żywymi holdami tego dnia są pomijane.
+tę samą godzinę). Strona jest źródłem prawdy: wolny slot bierzemy także na godzinie, na której baza ma nasz hold (serwer mógł go zwolnić).
 
 Poprzednia wersja (scraper sprawdzający dostępność biletów) → [`scraper_old.ts`](scraper_old.ts).
 
@@ -26,7 +26,7 @@ Poprzednia wersja (scraper sprawdzający dostępność biletów) → [`scraper_o
 | --- | --- |
 | [`src/config.ts`](src/config.ts) | Zmienne środowiskowe, strojenie, **`POLICY`** (reguła) + `desiredSpecs()` (generator: dni stałego okna `DATE_FROM..DATE_TO` × `SLOTS_PER_DAY`, strefa Warsaw). |
 | [`src/browser.ts`](src/browser.ts) | Uruchomienie Chromium, `ensureLoggedIn()` (loguje tylko gdy sesja padła). |
-| [`src/flow.ts`](src/flow.ts) | Silnik: kalendarz → wybór terminu → bilety → koszyk → **klik „KUPUJĘ I PŁACĘ"** (zamówienie nieopłacone = hold ~5 h), stop przed wyborem/realizacją płatności. `makeReservation(spec, { excludeTimes? })`. Rzuca `UnavailableError`, gdy terminu nie da się zaklepać. |
+| [`src/flow.ts`](src/flow.ts) | Silnik: kalendarz → wybór terminu → bilety → koszyk → **klik „KUPUJĘ I PŁACĘ"** (zamówienie nieopłacone = hold ~5 h), stop przed wyborem/realizacją płatności. `makeReservation(spec, { excludeTimes? })` (reconcile nie podaje `excludeTimes`). Rzuca `UnavailableError`, gdy terminu nie da się zaklepać. |
 | [`src/store.ts`](src/store.ts) | Magazyn stanu w **Deno KV** — `ReservationRecord` per `data#slot`. Status: `active` / `refreshing` / `unavailable` / `failed`. |
 | [`src/reserve.ts`](src/reserve.ts) | **`reconcile()`** — jedyna operacja utrzymywania. Kasuje rekordy poza celem, buduje listę „do zrobienia" wg pilności, odtwarza max `CREATE_BUDGET` na przebieg. Zwraca `{ moreWork, nextWakeAt }`. |
 | [`src/notify.ts`](src/notify.ts) | Powiadomienia o błędach / utracie miejsc — zawsze stderr, dodatkowo Telegram gdy ustawione `TELEGRAM_TOKEN` + `TELEGRAM_CHAT_ID`. |
@@ -49,7 +49,7 @@ wyścig z innymi kupującymi).
 
 ```
 reconcile bierze pozycję bez żywego holdu, do budżetu CREATE_BUDGET
-    │  makeReservation(spec, { excludeTimes: godziny żywych holdów tego dnia })
+    │  makeReservation(spec)
     ├─ sukces           ─► active, expiresAt = createdAt + HOLD_MS
     ├─ UnavailableError ─► unavailable
     │                        • brak miejsc → retry za UNAVAILABLE_RETRY_MS (1 s)
@@ -87,6 +87,7 @@ już wygasł. Brak strony „moje rezerwacje”, więc `expiresAt = createdAt + 
 | `TIME_FROM` / `TIME_TO` | okno godzinowe (fallback), z którego wybierane są terminy |
 | `QUANTITY` / `WITH_GUIDE` | biletów na jedną rezerwację / bilet przewodnika |
 | `PROXY_LIST` / `PROXY_URL` | pula proxy (`ip:port:user:pass`, po przecinku) z testem przy starcie przeglądarki i przełączaniem po 403/timeout / pojedyncze proxy. `PROXY_LIST` ma pierwszeństwo |
+| `VERIFY_DAYS` | domyślnie `true`: w każdym przebiegu bot otwiera też dni z kompletem żywych holdów i sprawdza, czy serwer nie zwolnił naszego slotu przed `expiresAt` (zwolniony = odbierany od razu). `false` wyłącza (mniej ruchu na stronę) |
 | `CREATE_BUDGET` | ile rezerwacji odtwarzać/tworzyć na przebieg (domyślnie 5) |
 | `HOLD_MS` | zakładany czas życia holdu (domyślnie 5 h) |
 | `MIN_SLEEP_MS` / `MAX_SLEEP_MS` | granice dynamicznego snu workera (60 s / 15 min) |

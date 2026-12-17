@@ -3,8 +3,8 @@
 //  Cel = desiredSpecs(): kazdy dzien okna x SLOTS_PER_DAY AKTYWNYCH holdow.
 //  Nie utrzymujemy konkretnych slotow: pozycja bez zywego holdu (brak,
 //  wygasly, unavailable/failed po backoffie) dostaje DOWOLNA wolna godzine
-//  (>= QUANTITY miejsc) z okna godzinowego, z pominieciem godzin zajetych
-//  zywymi holdami tego dnia. Zywych holdow nie ruszamy.
+//  (>= QUANTITY miejsc) z okna godzinowego; godziny z naszych holdow tez sie
+//  licza (wolne na stronie = bierzemy). Zywych holdow nie ruszamy.
 //
 //  Co przebieg:
 //    a) kasuje rekordy poza celem (data minela / zmiana okna / mniejszy SLOTS_PER_DAY),
@@ -28,8 +28,9 @@ import {
   msSinceMidnightWarsaw,
   ReservationSpec,
   UNAVAILABLE_RETRY_MS,
+  VERIFY_DAYS,
 } from './config.ts';
-import { makeReservation, UnavailableError } from './flow.ts';
+import { makeReservation, probeDay, UnavailableError } from './flow.ts';
 import {
   deleteGuests,
   deleteRecord,
@@ -103,12 +104,51 @@ export async function reconcile(
   const isLive = (r?: ReservationRecord) =>
     !!r && r.status === 'active' && !!r.expiresAt && Date.parse(r.expiresAt) > now;
 
-  // godziny zajete przez ZYWE holdy per dzien — nowe rezerwacje ich omijaja
-  const usedByDate = new Map<string, Set<string>>();
-  for (const rec of records) {
-    if (!desiredIds.has(rec.id) || !isLive(rec) || !rec.bookedTime) continue;
-    if (!usedByDate.has(rec.spec.date)) usedByDate.set(rec.spec.date, new Set());
-    usedByDate.get(rec.spec.date)!.add(rec.bookedTime);
+  // a2) patrol: dni z zywymi holdami otwieramy i sprawdzamy, czy serwer nie
+  //     zwolnil naszego slotu przed expiresAt. Zwolniony hold = wygasniety
+  //     (zaraz nizej trafia na liste zadan i jest odbierany). Poza oknem po polnocy.
+  if (VERIFY_DAYS && msSinceMidnightWarsaw() >= MIDNIGHT_WINDOW_MS) {
+    const liveByDate = new Map<string, ReservationRecord[]>();
+    for (const spec of specs) {
+      const r = byId.get(spec.id);
+      if (!isLive(r) || !r!.bookedTime) continue;
+      if (!liveByDate.has(spec.date)) liveByDate.set(spec.date, []);
+      liveByDate.get(spec.date)!.push(r!);
+    }
+    for (const [date, recs] of liveByDate) {
+      if (shouldStop()) break;
+      let slots;
+      try {
+        slots = await probeDay(page, date);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (browserGone(page, msg, shouldStop)) {
+          throw new BrowserGoneError(
+            `${date}: przegladarka niedostepna${shouldStop() ? ' (zatrzymanie workera)' : ''} — ${msg.split('\n')[0]}`,
+          );
+        }
+        console.error(`[reconcile] patrol ${date}: blad — ${msg.split('\n')[0]}`);
+        continue;
+      }
+      if (!slots) continue;
+      for (const rec of recs) {
+        const s = slots.find((x) => x.time === rec.bookedTime);
+        if (!s || s.available < rec.spec.quantity) continue;
+        const released = {
+          ...rec,
+          expiresAt: new Date(now).toISOString(),
+          lastError: `zwolniony przez serwer (wolne ${s.available})`,
+        };
+        await putRecord(released);
+        byId.set(rec.id, released);
+        console.log(
+          `[reconcile] ${rec.id}: serwer zwolnil hold ${rec.bookedTime} (wolne ${s.available}) — odbieram`,
+        );
+        await notify(
+          `Hold ${rec.id} (${rec.bookedTime}) zwolniony przez serwer przed czasem — odbieram [konto ${accountLabel(account)}].`,
+        );
+      }
+    }
   }
 
   // b) zadania = pozycje bez zywego holdu (brak / wygasly / unavailable / failed
@@ -183,14 +223,9 @@ export async function reconcile(
     }
     if (spent >= CREATE_BUDGET_PER_CYCLE) break;
 
-    if (!usedByDate.has(task.spec.date)) {
-      usedByDate.set(task.spec.date, new Set());
-    }
-    const used = usedByDate.get(task.spec.date)!;
-    const res = await recreateOne(page, task, now, used, account, shouldStop);
+    const res = await recreateOne(page, task, now, account, shouldStop);
     spent++;
     processed++;
-    if (res.booked) used.add(res.booked);
     if (res.noSlot) soldOut.set(task.spec.date, res.noSlot);
   }
 
@@ -235,20 +270,18 @@ async function recreateOne(
   page: any,
   task: Task,
   now: number,
-  usedTimes: Set<string>,
   account: string,
   shouldStop: () => boolean,
 ): Promise<{ booked: string | null; noSlot: string | null }> {
   const { spec, rec } = task;
   const label = `${spec.date}#${spec.slot}`;
 
-  // Dowolna wolna godzina, omijajac te zajete zywymi holdami tego dnia.
-  const opts = { excludeTimes: [...usedTimes] };
-
+  // Strona jest zrodlem prawdy: widac wolny slot (>= QUANTITY) = bierzemy,
+  // takze gdy baza ma na tej godzinie nasz hold (serwer mogl go zwolnic).
   if (rec) await putRecord({ ...rec, status: 'refreshing' });
 
   try {
-    const hold = await makeReservation(page, spec, opts);
+    const hold = await makeReservation(page, spec);
     await putRecord({
       id: spec.id,
       spec,

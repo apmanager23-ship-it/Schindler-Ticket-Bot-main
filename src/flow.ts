@@ -143,7 +143,7 @@ async function openDay(page: any, dateStr: string): Promise<boolean> {
   return true;
 }
 
-interface Slot {
+export interface Slot {
   time: string;
   available: number;
 }
@@ -169,6 +169,16 @@ async function collectSlots(page: any): Promise<Slot[]> {
   }
 
   return slots;
+}
+
+// Tylko odczyt: terminy dnia i liczba wolnych miejsc (bez klikania "WYBIERZ").
+// null = dzien bez terminow (kalendarz nie pozwala go otworzyc).
+export async function probeDay(page: any, date: string): Promise<Slot[] | null> {
+  await page.goto(GROUP_URL, { waitUntil: 'networkidle' });
+  await hideLoading(page);
+  await goToMonthContaining(page, date);
+  if (!(await openDay(page, date))) return null;
+  return await collectSlots(page);
 }
 
 async function clickWybierzForTime(page: any, time: string) {
