@@ -2,21 +2,22 @@
 //  Prosty panel web serwowany z tego samego procesu co worker.
 //  Zakladki:
 //    dump    — stan KV, auto-odswiezanie 30 s
-//    goscie  — "Przypisanie gosci": wybor rezerwacji + GUEST_MIN..GUEST_MAX
-//              par imie/nazwisko (niezalezne od QUANTITY), zapis do KV
-//              (["guests", <id>]).
+//    goscie  — "Przypisanie gosci": wybor TERMINU (dzien + godzina) +
+//              GUEST_MIN..GUEST_MAX par imie/nazwisko (niezalezne od QUANTITY),
+//              zapis do KV (["guestsAt", date, time]). Bot wpisuje je w koszyku
+//              przy tworzeniu holdu; lista pokazuje, ktore holdy je maja.
 //  Deno.serve jest nieblokujace — petla workera dziala dalej.
 //  UI_TOKEN (opcjonalny) -> wymagane ?token=... albo naglowek Bearer,
 //  dotyczy tez zapisu (POST).
 // ---------------------------------------------------------------------
 
 import { accountLabel } from './config.ts';
-import { renderDump } from './report.ts';
+import { guestsInDb, guestsStatus, renderDump } from './report.ts';
 import {
-  getGuests,
-  getRecord,
+  getGuestsAt,
+  listGuestsAt,
   listRecords,
-  putGuests,
+  putGuestsAt,
 } from './store.ts';
 
 const TOKEN = Deno.env.get('UI_TOKEN') ?? '';
@@ -73,25 +74,39 @@ ${tab === 'dump' ? '<meta http-equiv="refresh" content="30">' : ''}
 }
 
 async function guestPage(): Promise<string> {
-  // tylko faktycznie zarezerwowane (aktywny hold) — do reszty nie ma czego przypisywac
-  const recs = (await listRecords())
-    .filter((r) => r.status === 'active')
-    .sort(
-      (a, b) =>
-        a.spec.date.localeCompare(b.spec.date) || a.spec.slot - b.spec.slot,
-    );
+  const now = Date.now();
+  const recs = await listRecords();
+  const ga = await listGuestsAt();
+  const gdb = guestsInDb(ga);
 
-  if (recs.length === 0) {
-    return `<p>Brak aktywnych rezerwacji — nie ma do czego przypisać gości.</p>`;
+  // terminy: zywe holdy + terminy z zapisanymi imionami (takze bez holdu)
+  type Term = { date: string; time: string; label: string };
+  const terms = new Map<string, Term>();
+  for (const r of recs) {
+    const live = r.status === 'active' && !!r.expiresAt &&
+      Date.parse(r.expiresAt) > now;
+    if (!live || !r.bookedTime) continue;
+    const key = `${r.spec.date} ${r.bookedTime}`;
+    const nr = r.siteRef ?? '(brak nr)';
+    const acc = r.account ? `, konto ${accountLabel(r.account)}` : '';
+    terms.set(key, {
+      date: r.spec.date,
+      time: r.bookedTime,
+      label: `${key} — hold ${nr}${acc} — imiona: ${guestsStatus(r, gdb).text}`,
+    });
   }
-
-  const opts = recs
-    .map((r) => {
-      const t = r.bookedTime ?? '--:--';
-      const nr = r.siteRef ?? '(brak nr)';
-      const acc = r.account ? ` — konto ${esc(accountLabel(r.account))}` : '';
-      return `<option value="${esc(r.id)}">${r.spec.date} ${t} — ${esc(nr)}${acc}</option>`;
-    })
+  for (const g of ga) {
+    const key = `${g.date} ${g.time}`;
+    if (terms.has(key)) continue;
+    terms.set(key, {
+      date: g.date,
+      time: g.time,
+      label: `${key} — bez holdu — w bazie ${g.set.names.length} imion (wejda przy wzieciu)`,
+    });
+  }
+  const opts = [...terms.values()]
+    .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))
+    .map((t) => `<option value="${esc(t.date)}|${esc(t.time)}">${esc(t.label)}</option>`)
     .join('');
 
   const rows = Array.from({ length: GUEST_MAX }, (_, i) =>
@@ -200,11 +215,25 @@ document.getElementById('delrow').addEventListener('click', function(){
   showRows(vis-1);
 });
 
+function term(){ var p = sel.value.split('|'); return {date:p[0], time:p[1]}; }
+document.getElementById('madd').addEventListener('click', function(){
+  var d = document.getElementById('mdate').value, t = document.getElementById('mtime').value;
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(d) || !/^\\d{2}:\\d{2}$/.test(t)){ alert('Podaj date i godzine.'); return; }
+  var v = d + '|' + t, found = false;
+  for (var i=0;i<sel.options.length;i++) if (sel.options[i].value === v) found = true;
+  if (!found){
+    var o = document.createElement('option');
+    o.value = v; o.textContent = d + ' ' + t + ' — nowy termin';
+    sel.appendChild(o);
+  }
+  sel.value = v;
+  sel.dispatchEvent(new Event('change'));
+});
 sel.addEventListener('change', function(){
   msg.textContent = '';
   if (!sel.value){ form.hidden = true; return; }
   form.hidden = false;
-  fetch(api({id: sel.value})).then(function(r){return r.json();})
+  fetch(api(term())).then(function(r){return r.json();})
     .then(function(d){ setRows(d.names || []); })
     .catch(function(){ msg.textContent = 'blad wczytywania'; });
 });
@@ -218,7 +247,7 @@ document.getElementById('save').addEventListener('click', function(){
   var opt = sel.options[sel.selectedIndex].textContent;
   if (!confirm('Zapisac ' + c.out.length + ' gosci dla: ' + opt + ' ?')) return;
   fetch(api(), {method:'POST', headers:{'content-type':'application/json'},
-    body: JSON.stringify({id: sel.value, names: c.out})})
+    body: JSON.stringify({date: term().date, time: term().time, names: c.out})})
     .then(function(r){ return r.json().then(function(d){ return {ok:r.ok, d:d}; }); })
     .then(function(x){ msg.textContent = x.ok ? 'zapisano' : ('blad: ' + (x.d.error||'')); })
     .catch(function(){ msg.textContent = 'blad zapisu'; });
@@ -231,9 +260,14 @@ document.getElementById('clear').addEventListener('click', function(){
 });
 `;
 
-  return `<label>Rezerwacja:
+  return `<label>Termin (dzień + godzina):
   <select id="res"><option value="">— wybierz —</option>${opts}</select>
 </label>
+<div class="btns">lub nowy termin:
+  <input type="date" id="mdate"> <input type="time" id="mtime">
+  <button type="button" id="madd">Dodaj</button>
+</div>
+<p class="hint">Imiona przypisane do terminu (dzień + godzina) trafiają do koszyka przy tworzeniu holdu. Hold utworzony wcześniej z imionami zastępczymi nie zmieni się — prawdziwe imiona wejdą przy kolejnym wzięciu tego terminu.</p>
 <form id="gform" hidden>
   <details class="bulk">
     <summary>Wklej z Excela (imię&nbsp;⭾&nbsp;nazwisko, po jednym na wiersz)</summary>
@@ -257,24 +291,26 @@ document.getElementById('clear').addEventListener('click', function(){
 }
 
 async function handleGuestsApi(req: Request): Promise<Response> {
+  const okDate = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+  const okTime = (t: string) => /^\d{2}:\d{2}$/.test(t);
   if (req.method === 'GET') {
-    const id = new URL(req.url).searchParams.get('id') ?? '';
-    const g = await getGuests(id);
+    const q = new URL(req.url).searchParams;
+    const date = q.get('date') ?? '';
+    const time = q.get('time') ?? '';
+    if (!okDate(date) || !okTime(time)) return json({ error: 'zly termin' }, 400);
+    const g = await getGuestsAt(date, time);
     return json({ names: g?.names ?? [] });
   }
   if (req.method === 'POST') {
-    let body: { id?: unknown; names?: unknown };
+    let body: { date?: unknown; time?: unknown; names?: unknown };
     try {
       body = await req.json();
     } catch {
       return json({ error: 'zly JSON' }, 400);
     }
-    const id = String(body?.id ?? '');
-    const rec = await getRecord(id);
-    if (!rec) return json({ error: 'nieznana rezerwacja' }, 400);
-    if (rec.status !== 'active') {
-      return json({ error: 'rezerwacja nieaktywna' }, 400);
-    }
+    const date = String(body?.date ?? '');
+    const time = String(body?.time ?? '');
+    if (!okDate(date) || !okTime(time)) return json({ error: 'zly termin' }, 400);
     const raw = Array.isArray(body?.names) ? body.names : [];
     const names = raw
       .map((n) => ({
@@ -292,7 +328,7 @@ async function handleGuestsApi(req: Request): Promise<Response> {
         400,
       );
     }
-    await putGuests(id, { names, updatedAt: new Date().toISOString() });
+    await putGuestsAt(date, time, { names, updatedAt: new Date().toISOString() });
     return json({ ok: true });
   }
   return new Response('metoda', { status: 405 });

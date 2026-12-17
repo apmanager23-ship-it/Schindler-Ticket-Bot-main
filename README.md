@@ -30,7 +30,7 @@ Poprzednia wersja (scraper sprawdzający dostępność biletów) → [`scraper_o
 | [`src/store.ts`](src/store.ts) | Magazyn stanu w **Deno KV** — `ReservationRecord` per `data#slot`. Status: `active` / `refreshing` / `unavailable` / `failed`. |
 | [`src/reserve.ts`](src/reserve.ts) | **`reconcile()`** — jedyna operacja utrzymywania. Kasuje rekordy poza celem, buduje listę „do zrobienia" wg pilności, odtwarza max `CREATE_BUDGET` na przebieg. Zwraca `{ moreWork, nextWakeAt }`. |
 | [`src/notify.ts`](src/notify.ts) | Powiadomienia o błędach / utracie miejsc — zawsze stderr, dodatkowo Telegram gdy ustawione `TELEGRAM_TOKEN` + `TELEGRAM_CHAT_ID`. |
-| [`src/web.ts`](src/web.ts) | Panel web (`Deno.serve` na `$PORT`, w tym samym procesie): zakładka `dump` (stan KV, auto-odświeżanie 30 s) + `Przypisanie gości` (wybór **aktywnej** rezerwacji → `GUESTS_MIN`–`GUESTS_MAX` par imię/nazwisko, niezależne od `QUANTITY`; `± wiersz`, wklejanie bloku z Excela — TSV — do siatki lub przez pole „Wklej z Excela"; zapis do KV `["guests", <id>]`). `/dump.txt` = surowy tekst; `/api/guests` GET/POST. Opcjonalny `UI_TOKEN` (też dla zapisu). |
+| [`src/web.ts`](src/web.ts) | Panel web (`Deno.serve` na `$PORT`, w tym samym procesie): zakładka `dump` (stan KV, auto-odświeżanie 30 s) + `Przypisanie gości` (wybór **terminu: dzień + godzina** — z żywych holdów albo wpisany ręcznie z wyprzedzeniem → `GUESTS_MIN`–`GUESTS_MAX` par imię/nazwisko, niezależne od `QUANTITY`; `± wiersz`, wklejanie bloku z Excela — TSV; zapis do KV `["guestsAt", data, godzina]`; przy każdym terminie widać, czy hold ma imiona PRAWDZIWE czy zastępcze). `/dump.txt` = surowy tekst (linie holdów też mają `imiona: ...`); `/api/guests?date=&time=` GET/POST. Opcjonalny `UI_TOKEN` (też dla zapisu). |
 | [`worker.ts`](worker.ts) | Długo żyjący proces: co przebieg `launch` Chromium → login → `reconcile()` → `close` Chromium → **dynamiczny sen** do najbliższego wygaśnięcia **albo do najbliższej północy (Warsaw)** — wtedy pojawiają się sloty na kolejny dzień okna. Granice `[MIN_SLEEP_MS, MAX_SLEEP_MS]`, ale cel „północ" trafiany jest dokładnie (bez dolnego progu). Przeglądarka nie żyje w spoczynku (~50 MB zamiast ~200–400 MB). |
 | [`scraper.ts`](scraper.ts) | Jednorazowy runner testowy: jeden hold wg `TEST_SPEC`, wypisuje wynik. |
 
@@ -44,6 +44,18 @@ przyszłości nie trafia na listę.
 **Przebieg w oknie `MIDNIGHT_WINDOW_MS` (domyślnie 5 min) po północy Warsaw:**
 daty **od najpóźniejszej w oknie** (nowy dzień właśnie się otworzył, trwa
 wyścig z innymi kupującymi).
+
+### Prawdziwe imiona uczestników
+
+Imiona są przypisane do **terminu (dzień + godzina)**, nie do numeru slotu `#N`. Bot wpisuje je w koszyku
+przy tworzeniu holdu (`fillParticipants` w `src/flow.ts`); po „KUPUJĘ I PŁACĘ” zamówienie jest w Tpay i
+nie da się go zmienić. Z tego wynika:
+- hold utworzony **przed** zapisaniem imion zostaje z zastępczymi („Gość / Grupa N”) — w dumpie i panelu
+  widać `zastępcze (w bazie N — wejdą przy kolejnym wzięciu)`; prawdziwe imiona wejdą, gdy bot weźmie ten
+  termin ponownie (po wygaśnięciu albo zwolnieniu przez serwer);
+- termin z zapisanymi imionami ma pierwszeństwo przy wyborze godziny (przed `PREFERRED_TIMES`);
+- gdy imion jest mniej niż pól w koszyku, reszta jest zastępcza; hold z imionami pokazuje `PRAWDZIWE N`;
+- imiona minionych terminów są kasowane; stare dane per id rekordu migrują automatycznie przy starcie.
 
 ### Cykl życia rekordu
 

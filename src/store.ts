@@ -29,6 +29,8 @@ export interface ReservationRecord {
   // login konta, na ktorym jest hold (active) albo byla ostatnia proba;
   // opcjonalne — rekordy sprzed wielu kont go nie maja
   account?: string | null;
+  // ile PRAWDZIWYCH imion wpisano w koszyku tego holdu (0/brak = zastepcze)
+  guestsUsed?: number | null;
 }
 
 // Stan konta logowania. Klucz: ["account", <login>]
@@ -48,7 +50,8 @@ export interface GuestSet {
 }
 
 const PREFIX = ['res'] as const;
-const GPREFIX = ['guests'] as const;
+const GPREFIX = ['guests'] as const; // stare: per id rekordu (tylko migracja)
+const GAPREFIX = ['guestsAt'] as const; // imiona per termin: [date, time]
 
 function openKv(): Promise<Deno.Kv> {
   // upewnij sie, ze katalog na plik istnieje (./.data/, /data/, ...)
@@ -111,6 +114,62 @@ export async function putGuests(id: string, g: GuestSet): Promise<void> {
 
 export async function deleteGuests(id: string): Promise<void> {
   await (await kv()).delete([...GPREFIX, id]);
+}
+
+// Imiona per TERMIN (dzien + godzina). Wpisywane w koszyku przy tworzeniu holdu
+// (po "KUPUJE I PLACE" zamowienia nie da sie edytowac), wiec musza byc w bazie
+// przed wzieciem terminu. Niezalezne od numeru slotu #N (ten zmienia godzine).
+export interface GuestsAt {
+  date: string;
+  time: string;
+  set: GuestSet;
+}
+
+export async function getGuestsAt(date: string, time: string): Promise<GuestSet | null> {
+  return (await (await kv()).get<GuestSet>([...GAPREFIX, date, time])).value;
+}
+
+export async function putGuestsAt(date: string, time: string, g: GuestSet): Promise<void> {
+  await (await kv()).set([...GAPREFIX, date, time], g);
+}
+
+export async function listGuestsAt(): Promise<GuestsAt[]> {
+  const out: GuestsAt[] = [];
+  for await (
+    const e of (await kv()).list<GuestSet>({ prefix: [...GAPREFIX] })
+  ) {
+    out.push({ date: String(e.key[1]), time: String(e.key[2]), set: e.value });
+  }
+  return out;
+}
+
+// Jednorazowo: stare imiona per id rekordu -> per termin (data + godzina rekordu).
+export async function migrateGuests(): Promise<number> {
+  const db = await kv();
+  let moved = 0;
+  for await (const e of db.list<GuestSet>({ prefix: [...GPREFIX] })) {
+    const rec = await getRecord(String(e.key[1]));
+    if (!rec?.bookedTime) continue; // bez godziny nie da sie przypisac — zostaw
+    if (!(await getGuestsAt(rec.spec.date, rec.bookedTime))) {
+      await putGuestsAt(rec.spec.date, rec.bookedTime, e.value);
+    }
+    await db.delete(e.key);
+    moved++;
+  }
+  return moved;
+}
+
+// Imiona dla terminow, ktore minely, sa juz niepotrzebne.
+export async function pruneGuestsBefore(today: string): Promise<number> {
+  const db = await kv();
+  let n = 0;
+  for (const g of await listGuestsAt()) {
+    if (g.date < today) {
+      await db.delete([...GAPREFIX, g.date, g.time]);
+      n++;
+    }
+  }
+  return n;
 }
 
 // --- konta ---

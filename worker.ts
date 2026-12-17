@@ -28,6 +28,7 @@ import { BrowserGoneError, reconcile } from './src/reserve.ts';
 import { notify, notifyRaw } from './src/notify.ts';
 import { renderDump } from './src/report.ts';
 import { startWeb } from './src/web.ts';
+import { migrateGuests } from './src/store.ts';
 
 if (ACCOUNTS.length === 0) {
   console.error('❌ Brak kont — ustaw LOGIN / PASSWORD (i ew. LOGIN_2 / PASSWORD_2 ...).');
@@ -40,6 +41,14 @@ const windowErr = dateWindowError();
 if (windowErr) {
   console.error(`❌ Stale okno dat: ${windowErr}`);
   Deno.exit(1);
+}
+
+// jednorazowo: stare imiona per id rekordu -> per termin (data + godzina)
+try {
+  const moved = await migrateGuests();
+  if (moved) console.log(`[worker] przeniesiono imiona gosci per termin: ${moved}`);
+} catch (e) {
+  console.error('[worker] migracja imion:', e);
 }
 
 // panel web (nieblokujacy) — dziala rownolegle z petla ponizej

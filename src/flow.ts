@@ -7,6 +7,7 @@
 
 import { GROUP_URL, ReservationSpec } from './config.ts';
 import { hideLoading, saveErrorArtifacts } from './browser.ts';
+import { getGuestsAt, listGuestsAt } from './store.ts';
 
 // Rzucane, gdy dnia/terminu po prostu nie da sie zarezerwowac (brak slotu,
 // za malo wolnych miejsc) — w odroznieniu od bledu technicznego. Wolajacy
@@ -25,6 +26,7 @@ export interface HoldResult {
   amount: string; // "Do zaplaty", np. "450,00 zl" albo "?"
   siteRef: string | null; // numer zamowienia ze strony, jesli wykryty
   createdAt: string; // ISO — moment kliknięcia "KUPUJE I PLACE" (powstanie holdu)
+  guestsUsed: number; // ile prawdziwych imion wpisano w koszyku (reszta zastepcza)
 }
 
 // --- placeholdery danych uczestnikow ---
@@ -273,15 +275,24 @@ async function selectTicketsAndSubmit(
 //  Koszyk -> podsumowanie (STOP przed "KUPUJE I PLACE")
 // ---------------------------------------------------------------------
 
-async function fillParticipants(page: any) {
+// Wpisuje uczestnikow: prawdziwe imiona z bazy (names), reszta pol zastepcza.
+// Zwraca liczbe wpisanych prawdziwych imion.
+async function fillParticipants(
+  page: any,
+  names: { first: string; last: string }[],
+): Promise<number> {
   const imie = await page.$$('#koszyk input[name^="koszyk-uczestnik-imie-"]');
   const nazwisko = await page.$$(
     '#koszyk input[name^="koszyk-uczestnik-nazwisko-"]',
   );
+  let real = 0;
   for (let i = 0; i < imie.length; i++) {
-    await imie[i].fill(participantFirstName(i));
-    if (nazwisko[i]) await nazwisko[i].fill(participantLastName(i));
+    const n = names[i];
+    await imie[i].fill(n ? n.first : participantFirstName(i));
+    if (nazwisko[i]) await nazwisko[i].fill(n ? n.last : participantLastName(i));
+    if (n) real++;
   }
+  return real;
 }
 
 async function pickRequiredRadios(page: any) {
@@ -306,12 +317,13 @@ async function pickRequiredRadios(page: any) {
 async function reachSummary(
   page: any,
   bookedTime: string,
-): Promise<{ summaryUrl: string; amount: string }> {
+  names: { first: string; last: string }[],
+): Promise<{ summaryUrl: string; amount: string; guestsUsed: number }> {
   const tag = bookedTime.replace(':', '');
   await page.waitForSelector('#koszyk', { state: 'visible' }).catch(() => {});
   await hideLoading(page);
 
-  await fillParticipants(page);
+  const guestsUsed = await fillParticipants(page, names);
   await pickRequiredRadios(page);
 
   await Promise.all([
@@ -350,7 +362,7 @@ async function reachSummary(
   const amount =
     bodyText.match(/Do zap[łl]aty:\s*([\d\s.,]+z[łl])/i)?.[1]?.trim() ?? '?';
 
-  return { summaryUrl: url, amount };
+  return { summaryUrl: url, amount, guestsUsed };
 }
 
 // Klik "KUPUJE I PLACE" — tworzy zamowienie nieoplacone (hold ~5 h).
@@ -441,8 +453,20 @@ export async function makeReservation(
     const preferred = spec.preferredTimes ?? [];
     const usable = (s: Slot) => s.available >= spec.quantity && !exclude.has(s.time);
 
+    // 0) godziny z zapisanymi prawdziwymi imionami (jawna intencja) — pierwsze
+    const withNames = (await listGuestsAt())
+      .filter((g) => g.date === spec.date)
+      .map((g) => g.time)
+      .sort();
+    for (const t of withNames) {
+      const s = slots.find((x) => x.time === t);
+      if (s && usable(s)) {
+        chosen = s;
+        break;
+      }
+    }
     // 1) preferowane godziny w podanej kolejnosci (nawet spoza [timeFrom,timeTo])
-    for (const t of preferred) {
+    for (const t of chosen ? [] : preferred) {
       const s = slots.find((x) => x.time === t);
       if (s && usable(s)) {
         chosen = s;
@@ -466,10 +490,12 @@ export async function makeReservation(
 
   await clickWybierzForTime(page, chosen.time);
   await selectTicketsAndSubmit(page, spec.quantity, spec.withCertifiedGuide);
-  const summary = await reachSummary(page, chosen.time);
+  const names = (await getGuestsAt(spec.date, chosen.time))?.names ?? [];
+  const summary = await reachSummary(page, chosen.time, names);
   const order = await confirmOrder(page, chosen.time);
 
   return {
+    guestsUsed: summary.guestsUsed,
     bookedTime: chosen.time,
     summaryUrl: summary.summaryUrl,
     orderUrl: order.orderUrl,

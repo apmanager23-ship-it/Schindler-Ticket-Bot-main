@@ -7,8 +7,11 @@
 import { accountLabel, ACCOUNTS, dateWindow, desiredSpecs } from './config.ts';
 import {
   getCurrentAccount,
+  GuestsAt,
   listAccountStates,
+  listGuestsAt,
   listRecords,
+  ReservationRecord,
   ReservationStatus,
 } from './store.ts';
 
@@ -52,6 +55,29 @@ export const STATUS_PL: Record<ReservationStatus, string> = {
   failed: 'blad',
 };
 
+// Mapa "YYYY-MM-DD HH:MM" -> liczba imion zapisanych w bazie dla terminu.
+export function guestsInDb(list: GuestsAt[]): Map<string, number> {
+  return new Map(list.map((g) => [`${g.date} ${g.time}`, g.set.names.length]));
+}
+
+// Stan imion dla holdu: czy w koszyku poszly PRAWDZIWE imiona, czy zastepcze,
+// i czy w bazie sa imiona czekajace na kolejne wziecie terminu.
+export function guestsStatus(
+  r: ReservationRecord,
+  db: Map<string, number>,
+): { real: boolean; text: string } {
+  const inDb = r.bookedTime ? db.get(`${r.spec.date} ${r.bookedTime}`) ?? 0 : 0;
+  const used = r.guestsUsed ?? 0;
+  if (used > 0) return { real: true, text: `PRAWDZIWE ${used}` };
+  if (inDb > 0) {
+    return {
+      real: false,
+      text: `zastepcze (w bazie ${inDb} — wejda przy kolejnym wzieciu)`,
+    };
+  }
+  return { real: false, text: 'zastepcze' };
+}
+
 export async function renderDump(): Promise<string> {
   const recs = (await listRecords()).sort(
     (a, b) =>
@@ -59,6 +85,8 @@ export async function renderDump(): Promise<string> {
   );
   const now = Date.now();
   const lines: string[] = [];
+  const gdb = guestsInDb(await listGuestsAt());
+  let realNames = 0;
 
   const count: Record<ReservationStatus, number> = {
     active: 0,
@@ -93,11 +121,15 @@ export async function renderDump(): Promise<string> {
         if (nearestFuture === null || na < nearestFuture) nearestFuture = na;
       }
     }
+    const live = r.status === 'active' && !!r.expiresAt && Date.parse(r.expiresAt) > now;
+    const gs = live ? guestsStatus(r, gdb) : null;
+    if (gs?.real) realNames++;
     lines.push(
       `${r.spec.date} ${(r.bookedTime ?? '--:--')}  #${r.spec.slot}  ` +
         `${STATUS_PL[r.status].padEnd(12)} ${(r.siteRef ?? '—').padEnd(14)} ` +
         `wygasa: ${exp.padStart(8)}  nastepna proba: ${naTxt.padEnd(24)} ` +
         `proby=${r.attempts}  konto=${accountLabel(r.account)}` +
+        (gs ? `  imiona: ${gs.text}` : '') +
         (r.lastError ? `  (${r.lastError.slice(0, 60)})` : ''),
     );
   }
@@ -120,6 +152,7 @@ export async function renderDump(): Promise<string> {
 
   lines.push(
     `\nokno ${dateWindow().length} dni | cel ${desiredSpecs().length} | aktywne ${held} | ` +
+      `z prawdziwymi imionami ${realNames}/${held} | ` +
       `przeterminowane ${overdue} | brak miejsc ${count.unavailable} | bledy ${count.failed}` +
       (nextExp !== undefined
         ? ` | najblizsze wygasniecie za ${Math.round(nextExp / 60000)} min`

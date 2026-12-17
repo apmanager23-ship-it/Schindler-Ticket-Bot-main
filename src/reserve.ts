@@ -27,6 +27,7 @@ import {
   MIDNIGHT_WINDOW_MS,
   msSinceMidnightWarsaw,
   ReservationSpec,
+  todayInWarsaw,
   UNAVAILABLE_RETRY_MS,
   VERIFY_DAYS,
 } from './config.ts';
@@ -35,6 +36,7 @@ import {
   deleteGuests,
   deleteRecord,
   listRecords,
+  pruneGuestsBefore,
   putRecord,
   ReservationRecord,
 } from './store.ts';
@@ -99,6 +101,7 @@ export async function reconcile(
     }
   }
   if (dropped) console.log(`[reconcile] usunieto ${dropped} rekordow poza celem`);
+  await pruneGuestsBefore(todayInWarsaw()); // imiona dla minionych terminow
 
   const now = Date.now();
   const isLive = (r?: ReservationRecord) =>
@@ -298,9 +301,10 @@ async function recreateOne(
       lastRefreshAt: new Date().toISOString(),
       nextAttemptAt: null,
       account,
+      guestsUsed: hold.guestsUsed,
     });
     console.log(
-      `[reconcile] OK ${label}: ${hold.bookedTime}, do zaplaty ${hold.amount}, konto ${accountLabel(account)}`,
+      `[reconcile] OK ${label}: ${hold.bookedTime}, do zaplaty ${hold.amount}, imiona: ${hold.guestsUsed ? `${hold.guestsUsed} prawdziwe` : 'zastepcze'}, konto ${accountLabel(account)}`,
     );
     return { booked: hold.bookedTime, noSlot: null };
   } catch (e) {
