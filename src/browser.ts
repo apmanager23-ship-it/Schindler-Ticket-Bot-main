@@ -108,28 +108,52 @@ async function isLoggedIn(page: any): Promise<boolean> {
 // Strona odrzucila logowanie (formularz wrocil) — wina konta, nie sieci.
 export class LoginRejectedError extends Error {}
 
-async function loginAs(page: any, acc: Account) {
+export async function loginAs(page: any, acc: Account) {
   await page.context().clearCookies().catch(() => {});
   await page.goto(LOGIN_URL, { waitUntil: 'networkidle' });
   if (await isLoggedIn(page)) return; // swiezy kontekst — w praktyce nie wystepuje
 
   await page.fill('#login-email', acc.login);
   await page.fill('#login-haslo', acc.password);
-  await Promise.all([
-    page.waitForLoadState('networkidle').catch(() => {}),
-    page.click('#login-submit'),
-  ]);
+  await page.click('#login-submit');
 
-  if (page.url().includes('login.html') && (await page.$('#login-submit'))) {
-    const err = await page
-      .$$eval('.invalid-feedback, .alert-danger, .alert-warning', (els: any[]) =>
-        els.map((e) => (e.textContent || '').trim()).filter(Boolean).join(' | '),
-      )
+  // Wynik logowania: zalogowany ("Wyloguj") albo odrzucenie — modal z komunikatem
+  // (np. "Uzytkownik jest zablokowany") lub bledy przy formularzu. Czekamy na
+  // ktorekolwiek, zamiast polegac na adresie URL / networkidle.
+  const readRejection = () =>
+    page
+      .evaluate(() => {
+        const vis = (e: any) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+        const texts = [
+          ...(globalThis as any).document.querySelectorAll(
+            '.modal, #notice-modal, .invalid-feedback, .alert-danger, .alert-warning',
+          ),
+        ]
+          .filter(vis)
+          .map((e: any) => (e.textContent || '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean);
+        return texts.join(' | ');
+      })
       .catch(() => '');
+
+  const deadline = Date.now() + 20_000;
+  let rejection = '';
+  while (Date.now() < deadline) {
+    if (await isLoggedIn(page)) return;
+    rejection = await readRejection();
+    if (rejection) break;
+    await page.waitForTimeout(500);
+  }
+  if (await isLoggedIn(page)) return;
+
+  // formularz nadal widoczny (albo komunikat odrzucenia) = konto odrzucone;
+  // brak obu = nieznany stan (siec/timeout) — nie wylaczamy konta.
+  if (rejection || (await page.$('#login-submit'))) {
     throw new LoginRejectedError(
-      `Logowanie nie powiodlo sie${err ? ` (${err})` : ''}.`,
+      `Logowanie nie powiodlo sie${rejection ? ` (${rejection})` : ''}.`,
     );
   }
+  throw new Error('Logowanie: nie rozpoznano wyniku (brak "Wyloguj" ani komunikatu).');
 }
 
 // Loguje na biezace konto; gdy strona je odrzuci — trwale je wylacza (KV)
