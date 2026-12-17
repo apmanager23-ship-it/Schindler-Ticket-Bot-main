@@ -33,24 +33,47 @@ export function accountLabel(login: string | null | undefined): string {
   return acc ? `#${acc.idx} ${login}` : login;
 }
 
-// Proxy dla ruchu przegladarki (np. webshare.io): PROXY_URL=http://user:pass@ip:port/
-// Brak zmiennej = polaczenie bezposrednie. Playwright chce osobne pola, wiec parsujemy.
-export const PROXY: { server: string; username: string; password: string } | null =
-  (() => {
-    const raw = (Deno.env.get('PROXY_URL') ?? '').trim();
-    if (!raw) return null;
-    let u: URL;
-    try {
-      u = new URL(raw);
-    } catch (_) {
-      throw new Error('PROXY_URL nieprawidlowy — wymagane http://user:pass@host:port/');
-    }
+// Proxy dla ruchu przegladarki (np. webshare.io). Playwright chce osobne pola.
+export interface ProxyCfg {
+  server: string; // http://host:port (bez danych logowania)
+  username: string;
+  password: string;
+}
+
+// Wpis: "ip:port:user:pass" (format listy Webshare) albo URL
+// "http://user:pass@host:port/".
+function parseProxy(raw: string): ProxyCfg {
+  const t = raw.trim();
+  if (/^[a-z]+:\/\//i.test(t)) {
+    const u = new URL(t);
     return {
       server: `${u.protocol}//${u.host}`,
       username: decodeURIComponent(u.username),
       password: decodeURIComponent(u.password),
     };
-  })();
+  }
+  const [host, port, username = '', ...rest] = t.split(':');
+  if (!host || !/^\d+$/.test(port ?? '')) {
+    throw new Error(`proxy "${t.replace(/:[^:]*:[^:]*$/, ':***:***')}" — wymagane ip:port:user:pass albo http://user:pass@host:port/`);
+  }
+  return { server: `http://${host}:${port}`, username, password: rest.join(':') };
+}
+
+// PROXY_LIST: wiele proxy (jedno na linie / po przecinku / spacji). Bot przed
+// startem przegladarki testuje biezace i trzyma je, dopoki odpowiada; gdy
+// padnie (np. 403 ze strony) — bierze nastepne. Ma pierwszenstwo przed PROXY_URL.
+// PROXY_URL: pojedyncze proxy (stare zachowanie). Brak obu = polaczenie bezposrednie.
+export const PROXIES: ProxyCfg[] = (() => {
+  const list = (Deno.env.get('PROXY_LIST') ?? '')
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  const raw = list.length ? list : [(Deno.env.get('PROXY_URL') ?? '').trim()].filter(Boolean);
+  try {
+    return raw.map(parseProxy);
+  } catch (e) {
+    throw new Error(`PROXY_LIST/PROXY_URL nieprawidlowy: ${e instanceof Error ? e.message : e}`);
+  }
+})();
 
 // Co ile ms restartowac przegladarke (zwolnienie RAM). Restart tylko MIEDZY
 // przebiegami; w miedzyczasie jedna przegladarka i sesja zyja caly czas.

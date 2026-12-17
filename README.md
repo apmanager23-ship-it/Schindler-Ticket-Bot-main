@@ -86,6 +86,7 @@ już wygasł. Brak strony „moje rezerwacje”, więc `expiresAt = createdAt + 
 | `PREFERRED_TIMES` | `HH:MM` po przecinku — próbowane w tej kolejności **przed** zakresem; dopiero gdy zajęte → `TIME_FROM..TIME_TO` chronologicznie |
 | `TIME_FROM` / `TIME_TO` | okno godzinowe (fallback), z którego wybierane są terminy |
 | `QUANTITY` / `WITH_GUIDE` | biletów na jedną rezerwację / bilet przewodnika |
+| `PROXY_LIST` / `PROXY_URL` | pula proxy (`ip:port:user:pass`, po przecinku) z testem przy starcie przeglądarki i przełączaniem po 403/timeout / pojedyncze proxy. `PROXY_LIST` ma pierwszeństwo |
 | `CREATE_BUDGET` | ile rezerwacji odtwarzać/tworzyć na przebieg (domyślnie 5) |
 | `HOLD_MS` | zakładany czas życia holdu (domyślnie 5 h) |
 | `MIN_SLEEP_MS` / `MAX_SLEEP_MS` | granice dynamicznego snu workera (60 s / 15 min) |

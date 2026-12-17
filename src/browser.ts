@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------
 
 import { chromium } from 'npm:playwright';
-import { Account, accountLabel, ACCOUNTS, DEBUG, GROUP_URL, LOGIN_URL, PROXY } from './config.ts';
+import { Account, accountLabel, ACCOUNTS, DEBUG, GROUP_URL, LOGIN_URL, ProxyCfg, PROXIES } from './config.ts';
 import {
   getCurrentAccount,
   listAccountStates,
@@ -12,7 +12,52 @@ import {
 } from './store.ts';
 import { notify } from './notify.ts';
 
+// Biezacy indeks w puli proxy — trzymamy ten sam adres, dopoki odpowiada.
+let proxyIdx = 0;
+
+// Test proxy: GET na strone rezerwacji, oczekiwane 200 (403 = IP zablokowane).
+async function proxyWorks(p: ProxyCfg): Promise<boolean> {
+  const u = new URL(p.server);
+  u.username = encodeURIComponent(p.username);
+  u.password = encodeURIComponent(p.password);
+  const client = Deno.createHttpClient({ proxy: { url: u.toString() } });
+  try {
+    const res = await fetch(GROUP_URL, {
+      client,
+      signal: AbortSignal.timeout(15_000),
+    });
+    await res.body?.cancel();
+    return res.status === 200;
+  } catch (_) {
+    return false;
+  } finally {
+    client.close();
+  }
+}
+
+// Wybiera dzialajace proxy z puli (od biezacego, cyklicznie). null = brak puli
+// (polaczenie bezposrednie). Gdy zadne nie odpowiada — blad (przebieg sie ponowi).
+async function pickProxy(): Promise<ProxyCfg | null> {
+  if (PROXIES.length === 0) return null;
+  if (PROXIES.length === 1) return PROXIES[0]; // pojedyncze (PROXY_URL) — bez testu
+  for (let i = 0; i < PROXIES.length; i++) {
+    const idx = (proxyIdx + i) % PROXIES.length;
+    if (await proxyWorks(PROXIES[idx])) {
+      if (i > 0) {
+        console.log(
+          `[proxy] przelaczono na ${PROXIES[idx].server} (${idx + 1}/${PROXIES.length}); poprzednie nie odpowiadalo`,
+        );
+      }
+      proxyIdx = idx;
+      return PROXIES[idx];
+    }
+    console.log(`[proxy] ${PROXIES[idx].server} nie odpowiada (403/timeout) — probuje nastepne`);
+  }
+  throw new Error(`Zadne z ${PROXIES.length} proxy nie laczy sie ze strona.`);
+}
+
 export async function launch() {
+  const proxy = await pickProxy();
   const browser = await chromium.launch({
     headless: !DEBUG,
     // flagi dla kontenera (Railway/Docker): mniej RAM + stabilnosc.
@@ -24,9 +69,9 @@ export async function launch() {
       '--no-zygote',
     ],
     ...(DEBUG && { slowMo: 400 }),
-    ...(PROXY && { proxy: PROXY }),
+    ...(proxy && { proxy }),
   });
-  if (PROXY) console.log(`[browser] proxy: ${PROXY.server}`);
+  if (proxy) console.log(`[browser] proxy: ${proxy.server}`);
   const context = await browser.newContext();
   const page = await context.newPage();
 
