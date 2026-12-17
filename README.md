@@ -12,12 +12,11 @@ ma mieć `SLOTS_PER_DAY` trzymanych rezerwacji, każdą w innej godzinie
 Okno się **nie przesuwa** — nowe daty nie dochodzą same. Odpadają tylko dni
 bliższe niż `dziś+LEAD_DAYS` (strefa `Europe/Warsaw`); ich rekordy są kasowane.
 
-**Nie da się trzymać dwóch nakładających się holdów na to samo miejsce** — więc
-rezerwacji nie odświeża się z wyprzedzeniem. Rekord z żywym holdem jest
-nietykalny; dopiero po jego wygaśnięciu (`+ RECREATE_GRACE_MS`) bot tworzy go od
-nowa na ten sam termin, biorąc **najwcześniej wygasłe pierwsze**. Między
-wygaśnięciem a odtworzeniem jest luka (dziesiątki sekund), w której miejsca są
-wolne — worker minimalizuje ją, budząc się dokładnie na moment wygaśnięcia.
+**Taktyka: zbieramy minimum, nie „utrzymujemy" slotów.** Bot bierze dowolne
+wolne terminy (≥ `QUANTITY` miejsc, w oknie godzinowym), aż każdy dzień ma
+`SLOTS_PER_DAY` aktywnych holdów. Żywego holdu nie ruszamy; gdy wygaśnie, pozycja
+liczy się jako brak i dostaje **nowy, dowolny** wolny termin (niekoniecznie
+tę samą godzinę). Godziny zajęte żywymi holdami tego dnia są pomijane.
 
 Poprzednia wersja (scraper sprawdzający dostępność biletów) → [`scraper_old.ts`](scraper_old.ts).
 
@@ -27,7 +26,7 @@ Poprzednia wersja (scraper sprawdzający dostępność biletów) → [`scraper_o
 | --- | --- |
 | [`src/config.ts`](src/config.ts) | Zmienne środowiskowe, strojenie, **`POLICY`** (reguła) + `desiredSpecs()` (generator: dni stałego okna `DATE_FROM..DATE_TO` × `SLOTS_PER_DAY`, strefa Warsaw). |
 | [`src/browser.ts`](src/browser.ts) | Uruchomienie Chromium, `ensureLoggedIn()` (loguje tylko gdy sesja padła). |
-| [`src/flow.ts`](src/flow.ts) | Silnik: kalendarz → wybór terminu → bilety → koszyk → **klik „KUPUJĘ I PŁACĘ"** (zamówienie nieopłacone = hold ~5 h), stop przed wyborem/realizacją płatności. `makeReservation(spec, { exactTime?, excludeTimes? })`. Rzuca `UnavailableError`, gdy terminu nie da się zaklepać. |
+| [`src/flow.ts`](src/flow.ts) | Silnik: kalendarz → wybór terminu → bilety → koszyk → **klik „KUPUJĘ I PŁACĘ"** (zamówienie nieopłacone = hold ~5 h), stop przed wyborem/realizacją płatności. `makeReservation(spec, { excludeTimes? })`. Rzuca `UnavailableError`, gdy terminu nie da się zaklepać. |
 | [`src/store.ts`](src/store.ts) | Magazyn stanu w **Deno KV** — `ReservationRecord` per `data#slot`. Status: `active` / `refreshing` / `unavailable` / `failed`. |
 | [`src/reserve.ts`](src/reserve.ts) | **`reconcile()`** — jedyna operacja utrzymywania. Kasuje rekordy poza celem, buduje listę „do zrobienia" wg pilności, odtwarza max `CREATE_BUDGET` na przebieg. Zwraca `{ moreWork, nextWakeAt }`. |
 | [`src/notify.ts`](src/notify.ts) | Powiadomienia o błędach / utracie miejsc — zawsze stderr, dodatkowo Telegram gdy ustawione `TELEGRAM_TOKEN` + `TELEGRAM_CHAT_ID`. |
@@ -35,30 +34,25 @@ Poprzednia wersja (scraper sprawdzający dostępność biletów) → [`scraper_o
 | [`worker.ts`](worker.ts) | Długo żyjący proces: co przebieg `launch` Chromium → login → `reconcile()` → `close` Chromium → **dynamiczny sen** do najbliższego wygaśnięcia **albo do najbliższej północy (Warsaw)** — wtedy pojawiają się sloty na kolejny dzień okna. Granice `[MIN_SLEEP_MS, MAX_SLEEP_MS]`, ale cel „północ" trafiany jest dokładnie (bez dolnego progu). Przeglądarka nie żyje w spoczynku (~50 MB zamiast ~200–400 MB). |
 | [`scraper.ts`](scraper.ts) | Jednorazowy runner testowy: jeden hold wg `TEST_SPEC`, wypisuje wynik. |
 
-### Priorytety w `reconcile()` (worklist)
+### Kolejność w `reconcile()`
 
-| Tier | Pozycja | Sortowanie w obrębie tier |
-| --- | --- | --- |
-| 0 | rekord `active` **wygasły** (`expiresAt + GRACE ≤ teraz`) lub `refreshing` (przerwany w połowie) | rosnąco po `expiresAt` — **najwcześniej wygasłe pierwsze** |
-| 1 | brak rekordu (nowy dzień okna) | rosnąco po dacie |
-| 2 | `unavailable` / `failed` po minięciu `nextAttemptAt` | rosnąco po `nextAttemptAt` |
-
-Rekord `active` z `expiresAt` w przyszłości **nie trafia na listę** — czekamy.
+Lista do zrobienia = każda pozycja (dzień × slot) **bez żywego holdu**: brak
+rekordu, hold wygasły / `refreshing`, albo `unavailable` / `failed` po minięciu
+`nextAttemptAt`. Kolejność: daty rosnąco. Rekord `active` z `expiresAt` w
+przyszłości nie trafia na listę.
 
 **Przebieg w oknie `MIDNIGHT_WINDOW_MS` (domyślnie 5 min) po północy Warsaw:**
-kolejność się zmienia — najpierw **tier 1 (nowe daty)**, i to **od najpóźniejszej
-daty w oknie** (nowy dzień właśnie się otworzył, trwa wyścig z innymi kupującymi),
-dopiero potem tier 0 i 2.
+daty **od najpóźniejszej w oknie** (nowy dzień właśnie się otworzył, trwa
+wyścig z innymi kupującymi).
 
 ### Cykl życia rekordu
 
 ```
-reconcile bierze pozycję z worklist (tier 0/1/2), do budżetu CREATE_BUDGET
-    │  makeReservation(spec, { exactTime: godzina rekordu | excludeTimes: zajęte tego dnia })
+reconcile bierze pozycję bez żywego holdu, do budżetu CREATE_BUDGET
+    │  makeReservation(spec, { excludeTimes: godziny żywych holdów tego dnia })
     ├─ sukces           ─► active, expiresAt = createdAt + HOLD_MS
     ├─ UnavailableError ─► unavailable
-    │                        • był to nasz żywy hold (luka) → retry za LOST_RETRY_MS (5 min) + notify
-    │                        • nowy dzień, sprzedane        → retry za UNAVAILABLE_RETRY_MS (1 s)
+    │                        • brak miejsc → retry za UNAVAILABLE_RETRY_MS (1 s)
     └─ inny błąd        ─► failed, attempts++, retry za FAILED_RETRY_MS (1 h); notify do MAX_ATTEMPTS
         │
         ▼  (data wypadła z okna)
@@ -68,7 +62,7 @@ deleteRecord — przestajemy utrzymywać, hold sam wygasa (bez anulowania)
 `id` rekordu = `schindler-YYYY-MM-DD#N` (data + indeks slotu) — brak ręcznego
 zarządzania identyfikatorami. Odtworzenie **nie wymaga anulowania** — stary hold
 już wygasł. Brak strony „moje rezerwacje”, więc `expiresAt = createdAt + HOLD_MS`
-(przybliżenie); `RECREATE_GRACE_MS` daje serwerowi czas na zwolnienie slotu.
+(przybliżenie).
 
 ## Konfiguracja (zmienne środowiskowe)
 
@@ -94,9 +88,8 @@ już wygasł. Brak strony „moje rezerwacje”, więc `expiresAt = createdAt + 
 | `QUANTITY` / `WITH_GUIDE` | biletów na jedną rezerwację / bilet przewodnika |
 | `CREATE_BUDGET` | ile rezerwacji odtwarzać/tworzyć na przebieg (domyślnie 5) |
 | `HOLD_MS` | zakładany czas życia holdu (domyślnie 5 h) |
-| `RECREATE_GRACE_MS` | ile odczekać po wygaśnięciu przed odtworzeniem (domyślnie 1 s) |
 | `MIN_SLEEP_MS` / `MAX_SLEEP_MS` | granice dynamicznego snu workera (60 s / 15 min) |
-| `LOST_RETRY_MS` / `UNAVAILABLE_RETRY_MS` / `FAILED_RETRY_MS` | backoff: stracone w luce / sprzedane / błąd (5 min / 1 s / 1 h) |
+| `UNAVAILABLE_RETRY_MS` / `FAILED_RETRY_MS` | backoff: brak miejsc / błąd (1 s / 1 h) |
 | `MIDNIGHT_WINDOW_MS` | ile po północy przebiegi biorą nowe daty pierwsze, od najpóźniejszej (domyślnie 5 min) |
 | `MAX_ATTEMPTS` | po tylu błędach technicznych z rzędu → `failed` |
 
@@ -147,11 +140,11 @@ Zrzuty ekranu i HTML **tylko przy błędach** lądują w `logs/`.
    1–2, `DEBUG=true deno task reserve-test`. Utworzy realny ~5 h hold (wygaśnie sam).
 5. **Reconciler + odtwarzanie w kilka minut** — małe okno i skrócone timery:
    ```bash
-   DATE_FROM=2027-01-10 DATE_TO=2027-01-13 CREATE_BUDGET=2 HOLD_MS=180000 RECREATE_GRACE_MS=10000 \
+   DATE_FROM=2027-01-10 DATE_TO=2027-01-13 CREATE_BUDGET=2 HOLD_MS=180000 \
    MIN_SLEEP_MS=15000 MAX_SLEEP_MS=60000 DEBUG=true deno task worker
    ```
    Przebieg 1–2 tworzą holdy (po 2), po ~3 min pierwsze wygasają → worker budzi
-   się i odtwarza je z `exactTime`, najwcześniej wygasłe pierwsze. Między
+   się i dobiera nowe wolne terminy (dowolne godziny). Między
    przebiegami `deno task dump` — linia `held N | przeterminowane N | ...`.
 6. **Ścieżki błędu:** `SKIP_DATES` obejmujące jutro → rekord kasowany; termin
    bez miejsc → status `unavailable` + backoff, brak spamu `notify()`.

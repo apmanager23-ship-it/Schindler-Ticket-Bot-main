@@ -68,15 +68,8 @@ export const GROUP_URL =
 export const LOGIN_URL = 'https://bilety.mhk.pl/uzytkownik/login.html';
 
 // --- strojenie utrzymywania rezerwacji ---
-// Deklarowany czas zycia rezerwacji (wygasa po ~5 h). Przyblizenie — patrz GRACE.
+// Deklarowany czas zycia rezerwacji (wygasa po ~5 h). Przyblizenie.
 export const HOLD_MS = Number(Deno.env.get('HOLD_MS') ?? 5 * 60 * 60_000);
-// Ile odczekac PO wyliczonym wygasnieciu, zanim probowac odtworzyc. Nie da sie
-// trzymac dwoch nakladajacych sie holdow na to samo miejsce, wiec czekamy az
-// stary wygasnie; serwer potrzebuje chwili na zwolnienie slotu, a HOLD_MS to
-// przyblizenie.
-export const RECREATE_GRACE_MS = Number(
-  Deno.env.get('RECREATE_GRACE_MS') ?? 1_000,
-);
 // Dynamiczny sen workera: budzi sie na najblizsze wygasniecie, w tych granicach.
 export const MIN_SLEEP_MS = Number(Deno.env.get('MIN_SLEEP_MS') ?? 60_000);
 export const MAX_SLEEP_MS = Number(
@@ -92,9 +85,6 @@ export const CREATE_BUDGET_PER_CYCLE = Number(Deno.env.get('CREATE_BUDGET') ?? 5
 export const UNAVAILABLE_RETRY_MS = Number(
   Deno.env.get('UNAVAILABLE_RETRY_MS') ?? 1_000,
 );
-// Backoff: nasz wygasly hold, ktorego nie udalo sie od razu odzyskac (ktos wszedl
-// w luke) — czeste ponawianie, zeby wrocic po miejsca.
-export const LOST_RETRY_MS = Number(Deno.env.get('LOST_RETRY_MS') ?? 5 * 60_000);
 // Backoff: blad techniczny.
 export const FAILED_RETRY_MS = Number(
   Deno.env.get('FAILED_RETRY_MS') ?? 60 * 60_000,

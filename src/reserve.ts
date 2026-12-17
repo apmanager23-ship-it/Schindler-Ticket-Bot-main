@@ -1,22 +1,17 @@
 // ---------------------------------------------------------------------
-//  Reconciler — jedyna operacja utrzymywania rezerwacji.
-//  Cel = desiredSpecs(): kazdy dzien okna x SLOTS_PER_DAY rezerwacji.
-//
-//  Kluczowe ograniczenie: nie da sie trzymac dwoch nakladajacych sie holdow
-//  na to samo miejsce. Rekordu, ktorego hold jeszcze zyje (expiresAt w
-//  przyszlosci), NIE ruszamy. Odtwarzamy dopiero po wygasnieciu.
+//  Reconciler — zbiera rezerwacje do wymaganego minimum.
+//  Cel = desiredSpecs(): kazdy dzien okna x SLOTS_PER_DAY AKTYWNYCH holdow.
+//  Nie utrzymujemy konkretnych slotow: pozycja bez zywego holdu (brak,
+//  wygasly, unavailable/failed po backoffie) dostaje DOWOLNA wolna godzine
+//  (>= QUANTITY miejsc) z okna godzinowego, z pominieciem godzin zajetych
+//  zywymi holdami tego dnia. Zywych holdow nie ruszamy.
 //
 //  Co przebieg:
 //    a) kasuje rekordy poza celem (data minela / zmiana okna / mniejszy SLOTS_PER_DAY),
-//    b) buduje liste "do zrobienia" = pozycje BEZ zywego holdu, wg pilnosci:
-//         tier 0: rekord wygasly (expiresAt + grace juz minal) lub "refreshing"
-//                 — sort rosnaco po expiresAt (najwczesniej wygasle pierwsze),
-//         tier 1: brak rekordu (nowy dzien okna) — sort po dacie,
-//         tier 2: unavailable / failed po backoffie,
-//    c) odtwarza max CREATE_BUDGET_PER_CYCLE, dla istniejacych z exactTime.
-//       Gdy na danym dniu nie ma zadnej wolnej godziny, pozostale sloty tego
-//       dnia (bez przypietej godziny) oznacza "brak miejsc" bez wchodzenia
-//       na strone i bez zuzywania budzetu.
+//    b) lista do zrobienia = pozycje bez zywego holdu, daty rosnaco
+//       (tuz po polnocy: od najpozniejszej),
+//    c) tworzy max CREATE_BUDGET_PER_CYCLE. Gdy na dniu nie ma zadnej wolnej
+//       godziny, reszta jego pozycji jest pomijana w tym przebiegu.
 //  Zwraca, czy zostalo wiecej roboty i kiedy najblizej cos bedzie do zrobienia
 //  (worker uzywa tego do dynamicznego snu).
 // ---------------------------------------------------------------------
@@ -28,11 +23,9 @@ import {
   desiredSpecs,
   FAILED_RETRY_MS,
   HOLD_MS,
-  LOST_RETRY_MS,
   MAX_ATTEMPTS,
   MIDNIGHT_WINDOW_MS,
   msSinceMidnightWarsaw,
-  RECREATE_GRACE_MS,
   ReservationSpec,
   UNAVAILABLE_RETRY_MS,
 } from './config.ts';
@@ -54,8 +47,7 @@ export interface ReconcileResult {
 interface Task {
   spec: ReservationSpec;
   rec?: ReservationRecord;
-  tier: 0 | 1 | 2;
-  key: number; // sort w obrebie tier (ms)
+  key: number; // data (ms) — do sortowania
 }
 
 // Przegladarka zamknieta / padla albo worker dostal sygnal zatrzymania —
@@ -108,17 +100,20 @@ export async function reconcile(
   if (dropped) console.log(`[reconcile] usunieto ${dropped} rekordow poza celem`);
 
   const now = Date.now();
+  const isLive = (r?: ReservationRecord) =>
+    !!r && r.status === 'active' && !!r.expiresAt && Date.parse(r.expiresAt) > now;
 
-  // zajete godziny per dzien (wszystkie rekordy celu z bookedTime — exactTime
-  // pinuje slot danego rekordu, wiec sasiadom trzeba go omijac)
+  // godziny zajete przez ZYWE holdy per dzien — nowe rezerwacje ich omijaja
   const usedByDate = new Map<string, Set<string>>();
   for (const rec of records) {
-    if (!desiredIds.has(rec.id) || !rec.bookedTime) continue;
+    if (!desiredIds.has(rec.id) || !isLive(rec) || !rec.bookedTime) continue;
     if (!usedByDate.has(rec.spec.date)) usedByDate.set(rec.spec.date, new Set());
     usedByDate.get(rec.spec.date)!.add(rec.bookedTime);
   }
 
-  // b) lista do zrobienia + najblizszy moment kolejnej roboty
+  // b) zadania = pozycje bez zywego holdu (brak / wygasly / unavailable / failed
+  //    po backoffie). Zadnego przypinania do starej godziny — bierzemy dowolny
+  //    wolny slot, az kazdy dzien ma SLOTS_PER_DAY aktywnych.
   const tasks: Task[] = [];
   let nextWakeAt: number | null = null;
   const note = (t: number) => {
@@ -127,70 +122,38 @@ export async function reconcile(
 
   for (const spec of specs) {
     const rec = byId.get(spec.id);
-
-    if (!rec) {
-      tasks.push({ spec, tier: 1, key: Date.parse(spec.date) });
+    if (isLive(rec)) {
+      note(Date.parse(rec!.expiresAt!)); // obudz sie, gdy zacznie brakowac
       continue;
     }
-
-    if (rec.status === 'refreshing') {
-      tasks.push({
-        spec,
-        rec,
-        tier: 0,
-        key: rec.expiresAt ? Date.parse(rec.expiresAt) : 0,
-      });
-      continue;
-    }
-
-    if (rec.status === 'active') {
-      const exp = rec.expiresAt ? Date.parse(rec.expiresAt) : now;
-      if (exp + RECREATE_GRACE_MS <= now) {
-        tasks.push({ spec, rec, tier: 0, key: exp });
-      } else {
-        note(exp + RECREATE_GRACE_MS);
+    if (rec && (rec.status === 'unavailable' || rec.status === 'failed')) {
+      const at = rec.nextAttemptAt ? Date.parse(rec.nextAttemptAt) : now;
+      if (at > now) {
+        note(at);
+        continue;
       }
-      continue;
     }
-
-    // unavailable / failed
-    const at = rec.nextAttemptAt ? Date.parse(rec.nextAttemptAt) : now;
-    if (at <= now) tasks.push({ spec, rec, tier: 2, key: at });
-    else note(at);
+    tasks.push({ spec, rec, key: Date.parse(spec.date) });
   }
 
-  // Tuz po polnocy (Warsaw): najpierw NOWE rezerwacje (tier 1), poczawszy od
-  // najpozniejszej daty w oknie — nowy dzien wlasnie sie otworzyl, trwa wyscig.
-  // Poza tym oknem: normalnie (tier 0 -> 1 -> 2, w obrebie tier rosnaco).
+  // Tuz po polnocy (Warsaw): od NAJPOZNIEJSZEJ daty w oknie (nowy dzien wlasnie
+  // sie otworzyl — wyscig). Poza tym oknem: daty rosnaco.
   const midnightRun = msSinceMidnightWarsaw() < MIDNIGHT_WINDOW_MS;
-  const rank = (t: Task): [number, number] => {
-    if (midnightRun) {
-      if (t.tier === 1) return [0, -t.key]; // nowe pierwsze, najpozniejsza data
-      if (t.tier === 0) return [1, t.key];
-      return [2, t.key];
-    }
-    return [t.tier, t.key];
-  };
-  tasks.sort((a, b) => {
-    const [pa, ka] = rank(a);
-    const [pb, kb] = rank(b);
-    return pa - pb || ka - kb;
-  });
-  if (midnightRun && tasks.some((t) => t.tier === 1)) {
-    console.log('[reconcile] przebieg po polnocy — nowe daty od najpozniejszej');
+  tasks.sort((a, b) => (midnightRun ? b.key - a.key : a.key - b.key));
+  if (midnightRun && tasks.length) {
+    console.log('[reconcile] przebieg po polnocy — daty od najpozniejszej');
   }
 
-  const held = records.filter(
-    (r) =>
-      desiredIds.has(r.id) &&
-      r.status === 'active' &&
-      r.expiresAt &&
-      Date.parse(r.expiresAt) > now,
-  ).length;
+  const held = specs.length - tasks.length -
+    specs.filter((s) => {
+      const r = byId.get(s.id);
+      return !isLive(r) && !!r && (r.status === 'unavailable' || r.status === 'failed') &&
+        (r.nextAttemptAt ? Date.parse(r.nextAttemptAt) : now) > now;
+    }).length;
 
   if (tasks.length === 0) {
     console.log(
-      `[reconcile] okno ${dateWindow().length} dni, cel ${specs.length}, trzymane ${held} — nic pilnego`,
+      `[reconcile] okno ${dateWindow().length} dni, cel ${specs.length}, trzymane ${held} — nic do zrobienia`,
     );
     return { moreWork: false, nextWakeAt };
   }
@@ -199,10 +162,8 @@ export async function reconcile(
     `[reconcile] cel ${specs.length}, trzymane ${held}, do zrobienia ${tasks.length}, budzet ${CREATE_BUDGET_PER_CYCLE}`,
   );
 
-  // Dni, na ktorych w TYM przebiegu wyszukiwanie dowolnej wolnej godziny nic
-  // nie znalazlo — kolejne sloty bez przypietej godziny widzialyby to samo
-  // (maja tyle samo lub wiecej wykluczen), wiec nie wchodzimy dla nich znowu
-  // w kalendarz. Sloty z exactTime (nasz wygasly hold) probujemy normalnie.
+  // Dni, na ktorych w TYM przebiegu nie znaleziono zadnej wolnej godziny —
+  // pozostale sloty tego dnia pomijamy bez wchodzenia w kalendarz.
   const soldOut = new Map<string, string>(); // data -> komunikat
   let spent = 0;
   let skipped = 0;
@@ -213,9 +174,8 @@ export async function reconcile(
       console.log('[reconcile] zatrzymanie workera — przerywam przebieg');
       break;
     }
-    const generic = !task.rec?.bookedTime;
     const soldMsg = soldOut.get(task.spec.date);
-    if (generic && soldMsg !== undefined) {
+    if (soldMsg !== undefined) {
       await markSoldOut(task, now, soldMsg, account);
       skipped++;
       processed++;
@@ -231,7 +191,7 @@ export async function reconcile(
     spent++;
     processed++;
     if (res.booked) used.add(res.booked);
-    if (generic && res.noSlot) soldOut.set(task.spec.date, res.noSlot);
+    if (res.noSlot) soldOut.set(task.spec.date, res.noSlot);
   }
 
   if (skipped) {
@@ -251,16 +211,16 @@ async function markSoldOut(
   msg: string,
   account: string,
 ) {
-  const { spec, rec } = task;
+  const { spec } = task;
   await putRecord({
     id: spec.id,
     spec,
-    bookedTime: rec?.bookedTime ?? null,
-    siteRef: rec?.siteRef ?? null,
-    summaryUrl: rec?.summaryUrl ?? null,
-    orderUrl: rec?.orderUrl ?? null,
-    amount: rec?.amount ?? null,
-    createdAt: rec?.createdAt ?? null,
+    bookedTime: null,
+    siteRef: null,
+    summaryUrl: null,
+    orderUrl: null,
+    amount: null,
+    createdAt: null,
     expiresAt: null,
     status: 'unavailable',
     attempts: 0,
@@ -281,14 +241,9 @@ async function recreateOne(
 ): Promise<{ booked: string | null; noSlot: string | null }> {
   const { spec, rec } = task;
   const label = `${spec.date}#${spec.slot}`;
-  const wasHeld = !!rec &&
-    (rec.status === 'active' || rec.status === 'refreshing');
 
-  // Istniejacy rekord: celuj w jego godzine (exactTime). Nowy: wybierz wolna,
-  // omijajac godziny zajete przez rodzenstwo tego samego dnia.
-  const opts = rec?.bookedTime
-    ? { exactTime: rec.bookedTime }
-    : { excludeTimes: [...usedTimes] };
+  // Dowolna wolna godzina, omijajac te zajete zywymi holdami tego dnia.
+  const opts = { excludeTimes: [...usedTimes] };
 
   if (rec) await putRecord({ ...rec, status: 'refreshing' });
 
@@ -329,21 +284,17 @@ async function recreateOne(
 
     const unavailable = e instanceof UnavailableError;
     const attempts = unavailable ? 0 : (rec?.attempts ?? 0) + 1;
-    const backoff = !unavailable
-      ? FAILED_RETRY_MS
-      : wasHeld
-      ? LOST_RETRY_MS // nasze miejsce — probuj czesto je odzyskac
-      : UNAVAILABLE_RETRY_MS; // nowy dzien, sprzedane
+    const backoff = unavailable ? UNAVAILABLE_RETRY_MS : FAILED_RETRY_MS;
 
     await putRecord({
       id: spec.id,
       spec,
-      bookedTime: rec?.bookedTime ?? null,
-      siteRef: rec?.siteRef ?? null,
-      summaryUrl: rec?.summaryUrl ?? null,
-      orderUrl: rec?.orderUrl ?? null,
-      amount: rec?.amount ?? null,
-      createdAt: rec?.createdAt ?? null,
+      bookedTime: null,
+      siteRef: null,
+      summaryUrl: null,
+      orderUrl: null,
+      amount: null,
+      createdAt: null,
       expiresAt: null,
       status: unavailable ? 'unavailable' : 'failed',
       attempts,
@@ -355,13 +306,8 @@ async function recreateOne(
 
     if (unavailable) {
       console.log(
-        `[reconcile] ${label}: brak miejsc${wasHeld ? ' (stracone w luce)' : ''} [konto ${accountLabel(account)}] — ${msg}`,
+        `[reconcile] ${label}: brak miejsc [konto ${accountLabel(account)}] — ${msg}`,
       );
-      if (wasHeld) {
-        await notify(
-          `Stracono miejsca ${spec.id} [konto ${accountLabel(account)}]: ${msg}`,
-        );
-      }
     } else {
       console.error(
         `[reconcile] ${label}: blad [konto ${accountLabel(account)}] — ${msg}`,
@@ -374,7 +320,7 @@ async function recreateOne(
     }
     return {
       booked: null,
-      noSlot: unavailable && !opts.exactTime ? msg : null,
+      noSlot: unavailable ? msg : null,
     };
   }
 }

@@ -404,15 +404,13 @@ async function confirmOrder(
  * wybor biletow, koszyk, podsumowanie i klika "KUPUJE I PLACE" (zamowienie
  * nieoplacone). NIE wybiera ani nie realizuje platnosci.
  *
- * @param opts.exactTime      celuj dokladnie w te godzine; rzuc UnavailableError,
- *                            gdy nie ma juz w niej miejsc (uzywa modul B).
  * @param opts.excludeTimes   pomin te godziny przy wyborze (zajete inna
  *                            rezerwacja tego samego dnia).
  */
 export async function makeReservation(
   page: any,
   spec: ReservationSpec,
-  opts: { exactTime?: string; excludeTimes?: string[] } = {},
+  opts: { excludeTimes?: string[] } = {},
 ): Promise<HoldResult> {
   await page.goto(GROUP_URL, { waitUntil: 'networkidle' });
   await hideLoading(page);
@@ -428,21 +426,7 @@ export async function makeReservation(
   );
 
   let chosen: Slot | undefined;
-  if (opts.exactTime) {
-    chosen = inRange.find((s) => s.time === opts.exactTime);
-    if (!chosen) {
-      throw new UnavailableError(
-        `Termin ${opts.exactTime} zniknal z dnia ${spec.date} (dostepne: ${
-          inRange.map((s) => s.time).join(', ') || 'brak'
-        }).`,
-      );
-    }
-    if (chosen.available < spec.quantity) {
-      throw new UnavailableError(
-        `Termin ${opts.exactTime} dnia ${spec.date}: wolnych ${chosen.available}, potrzeba ${spec.quantity}.`,
-      );
-    }
-  } else {
+  {
     const exclude = new Set(opts.excludeTimes ?? []);
     const preferred = spec.preferredTimes ?? [];
     const usable = (s: Slot) => s.available >= spec.quantity && !exclude.has(s.time);
