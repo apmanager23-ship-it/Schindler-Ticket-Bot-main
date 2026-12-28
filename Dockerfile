@@ -10,10 +10,11 @@ ENV PATH="$DENO_INSTALL/bin:$PATH"
 # Zaleznosci + przegladarka w osobnej warstwie: zmiana kodu nie wymusza ponownego
 # pobierania Chromium (kilka minut). Obraz bazowy ma juz systemowe biblioteki,
 # wiec bez --with-deps; --no-shell pomija headless shell (bot dziala "headed" pod
-# xvfb, headless jest blokowany przez Cloudflare).
+# xvfb, headless jest blokowany przez Cloudflare). Instalator pod Node, nie Deno —
+# pod Denem ten krok trwal ~10 min (log konczyl sie na 100% pobierania).
 COPY package.json deno.json deno.lock ./
 RUN deno cache --node-modules-dir=auto npm:phantomwright \
- && deno run -A --node-modules-dir=auto npm:phantomwright-driver install --no-shell chromium
+ && npx --yes phantomwright-driver@1.59.1 install --no-shell chromium
 
 COPY . .
 
