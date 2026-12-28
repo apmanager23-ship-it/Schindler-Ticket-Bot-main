@@ -39,9 +39,8 @@ async function openBrowser(proxy: ProxyCfg | null) {
     ...(proxy && { proxy }),
   });
   try {
-    // UWAGA: bez locale/timezoneId — wymuszenie pl-PL / Europe/Warsaw przy proxy spoza
-    // Polski (niezgodnosc z IP) sprawia, ze Cloudflare nie przepuszcza przegladarki.
-    const context = await browser.newContext();
+    // jezyk/strefa jak u uzytkownika z Polski (serwer ma en-US / UTC)
+    const context = await browser.newContext({ locale: 'pl-PL', timezoneId: 'Europe/Warsaw' });
     const page = await context.newPage();
     return { browser, context, page };
   } catch (e) {
