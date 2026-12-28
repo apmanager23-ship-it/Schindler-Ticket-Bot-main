@@ -2,7 +2,7 @@ FROM mcr.microsoft.com/playwright:v1.57.0-jammy
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y unzip curl xvfb xauth && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y unzip curl xvfb xauth fontconfig fonts-dejavu-core fonts-noto-core fonts-open-sans fonts-roboto && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL https://deno.land/install.sh | sh
 ENV DENO_INSTALL="/root/.deno"
 ENV PATH="$DENO_INSTALL/bin:$PATH"

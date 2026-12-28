@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------
-//  Diagnostyka Cloudflare na serwerze. Uruchamiana przez DIAG=1 (start.sh).
-//  Testuje kilka konfiguracji przegladarki na JEDNYM proxy i loguje, ktora
-//  przechodzi "Just a moment...". Nie dotyka kont, KV ani rezerwacji.
+//  Diagnostyka Cloudflare na serwerze (runda 2). Uruchamiana przez DIAG=1.
+//  Testuje konfiguracje przegladarki na JEDNYM proxy i loguje wynik oraz to, co
+//  widac na zablokowanej stronie (czy to wyzwanie interaktywne z checkboxem).
+//  Nie dotyka kont, KV ani rezerwacji.
 // ---------------------------------------------------------------------
 
 import { chromium } from 'npm:phantomwright';
@@ -9,7 +10,7 @@ import { GROUP_URL, PROXIES } from './src/config.ts';
 
 const BAD =
   /moment|attention|verify|forbidden|^loading|cierpliwo|wymagana|zabroniony|weryfik/i;
-const WAIT_MS = Number(Deno.env.get('DIAG_WAIT_MS') ?? 90_000);
+const WAIT_MS = Number(Deno.env.get('DIAG_WAIT_MS') ?? 75_000);
 
 const GL = [
   '--use-gl=angle',
@@ -17,46 +18,56 @@ const GL = [
   '--enable-unsafe-swiftshader',
   '--ignore-gpu-blocklist',
 ];
-const BASE = ['--no-sandbox', '--disable-dev-shm-usage'];
+const BASE = ['--no-sandbox', '--disable-dev-shm-usage', ...GL];
 
-// Podmiana renderera WebGL na "zwykly" (SwiftShader to znany znacznik bota).
-const SPOOF_GL = `(() => {
-  const patch = (proto) => {
-    const orig = proto.getParameter;
-    proto.getParameter = function (p) {
-      if (p === 0x9245) return 'Google Inc. (Intel)';
-      if (p === 0x9246) return 'ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)';
-      return orig.call(this, p);
-    };
-  };
-  if (window.WebGLRenderingContext) patch(WebGLRenderingContext.prototype);
-  if (window.WebGL2RenderingContext) patch(WebGL2RenderingContext.prototype);
-})();`;
+const WIN_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36';
+const WIN_META = {
+  brands: [
+    { brand: 'Chromium', version: '147' },
+    { brand: 'Google Chrome', version: '147' },
+    { brand: 'Not.A/Brand', version: '24' },
+  ],
+  fullVersion: '147.0.7727.15',
+  platform: 'Windows',
+  platformVersion: '10.0.0',
+  architecture: 'x86',
+  model: '',
+  mobile: false,
+  bitness: '64',
+  wow64: false,
+};
 
 interface Combo {
   name: string;
-  args: string[];
-  ctx?: Record<string, unknown>;
-  init?: string;
+  hw?: number; // CDP Emulation.setHardwareConcurrencyOverride (addInitScript jest zablokowany przez sterownik)
+  winUa?: boolean; // UA + platforma + client hints jak Windows (CDP)
 }
 const COMBOS: Combo[] = [
-  { name: 'A obecna (swiftshader)', args: [...BASE, ...GL] },
-  { name: 'B bez flag GL (gl=brak)', args: [...BASE] },
-  { name: 'C swiftshader-webgl', args: [...BASE, '--use-gl=angle', '--use-angle=swiftshader-webgl', '--ignore-gpu-blocklist'] },
-  { name: 'D swiftshader + podmiana renderera', args: [...BASE, ...GL], init: SPOOF_GL },
-  { name: 'E swiftshader + viewport 1920x1080', args: [...BASE, ...GL, '--window-size=1920,1080'], ctx: { viewport: { width: 1920, height: 1080 } } },
-  { name: 'G swiftshader + locale pl-PL/Warsaw', args: [...BASE, ...GL], ctx: { locale: 'pl-PL', timezoneId: 'Europe/Warsaw' } },
-  { name: 'H bez flag GL + locale pl-PL/Warsaw', args: [...BASE], ctx: { locale: 'pl-PL', timezoneId: 'Europe/Warsaw' } },
-  { name: 'F swiftshader + --disable-blink-features=AutomationControlled', args: [...BASE, ...GL, '--disable-blink-features=AutomationControlled'] },
+  { name: 'A baseline (swiftshader, bez zmian)' },
+  { name: 'B rdzenie jak PC (8 zamiast serwerowych)', hw: 8 },
+  { name: 'C UA+platforma+client hints Windows + 8 rdzeni', hw: 8, winUa: true },
 ];
 
 async function run(proxy: (typeof PROXIES)[number] | null, c: Combo) {
-  const b = await chromium.launch({ headless: false, args: c.args, ...(proxy && { proxy }) });
+  const b = await chromium.launch({ headless: false, args: BASE, ...(proxy && { proxy }) });
   const t0 = Date.now();
   try {
-    const ctx = await b.newContext(c.ctx ?? {});
-    if (c.init) await ctx.addInitScript(c.init);
+    const ctx = await b.newContext(c.winUa ? { userAgent: WIN_UA } : {});
     const p = await ctx.newPage();
+    try {
+      const cdp = await ctx.newCDPSession(p);
+      if (c.hw) await cdp.send('Emulation.setHardwareConcurrencyOverride', { hardwareConcurrency: c.hw });
+      if (c.winUa) {
+        await cdp.send('Emulation.setUserAgentOverride', {
+          userAgent: WIN_UA,
+          platform: 'Win32',
+          userAgentMetadata: WIN_META,
+        });
+      }
+    } catch (e) {
+      console.log(`[diag] (CDP nie zadzialalo: ${e instanceof Error ? e.message.split('\n')[0] : e})`);
+    }
     await p.goto(GROUP_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
     let title = '';
     let ok = false;
@@ -70,11 +81,21 @@ async function run(proxy: (typeof PROXIES)[number] | null, c: Combo) {
     }
     const env = await p.evaluate(() => {
       const n = (globalThis as any).navigator;
-      const s = (globalThis as any).screen;
-      return `cpu=${n.hardwareConcurrency} mem=${n.deviceMemory} screen=${s.width}x${s.height} tz=${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+      const d = (globalThis as any).document;
+      const text = String(d.body?.innerText || '').replace(/\s+/g, ' ').slice(0, 160);
+      return JSON.stringify({
+        cpu: n.hardwareConcurrency,
+        mem: n.deviceMemory,
+        plat: n.platform,
+        uaPlat: n.userAgentData?.platform,
+        ua: n.userAgent.slice(0, 60),
+        cfFrame: !!d.querySelector('iframe[src*="challenges.cloudflare.com"]'),
+        text,
+      });
     }).catch(() => '?');
+    const frames = p.frames().map((f) => f.url()).filter((u) => /cloudflare/.test(u)).length;
     console.log(
-      `[diag] ${ok ? 'PASS ' : 'STUCK'} ${c.name} — "${title}" po ${Math.round((Date.now() - t0) / 1000)}s | ${env}`,
+      `[diag] ${ok ? 'PASS ' : 'STUCK'} ${c.name} — "${title}" po ${Math.round((Date.now() - t0) / 1000)}s | cfFrames=${frames} ${env}`,
     );
   } catch (e) {
     console.log(`[diag] ERR   ${c.name} — ${e instanceof Error ? e.message.split('\n')[0] : e}`);
@@ -83,10 +104,9 @@ async function run(proxy: (typeof PROXIES)[number] | null, c: Combo) {
   }
 }
 
-const proxy = PROXIES[0] ?? null;
-console.log(`[diag] start: proxy=${proxy ? proxy.server : 'BRAK (polaczenie bezposrednie)'} limit=${WAIT_MS / 1000}s na konfiguracje`);
+const proxy = PROXIES[Number(Deno.env.get('DIAG_PROXY') ?? 0)] ?? null;
+console.log(`[diag] runda 2: proxy=${proxy ? proxy.server : 'BRAK'} limit=${WAIT_MS / 1000}s na konfiguracje`);
 console.log(`[diag] DISPLAY=${Deno.env.get('DISPLAY')} cpu=${navigator.hardwareConcurrency}`);
-for (const c of COMBOS) await run(proxy, c);
-// kontrola: to samo bez proxy (czy samo IP serwera jest przepuszczane)
-await run(null, { name: 'K kontrola BEZ proxy (obecna konfiguracja)', args: [...BASE, ...GL] });
+const only = Deno.env.get('DIAG_ONLY'); // np. DIAG_ONLY=C (tylko do testow lokalnych)
+for (const c of COMBOS) if (!only || c.name.startsWith(only)) await run(proxy, c);
 console.log('[diag] KONIEC — usun zmienna DIAG, zeby uruchomic bota');
