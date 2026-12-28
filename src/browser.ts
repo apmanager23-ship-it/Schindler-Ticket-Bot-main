@@ -2,8 +2,8 @@
 //  Przegladarka + sesja (login). Wspoldzielone przez wszystkie moduly.
 // ---------------------------------------------------------------------
 
-import { chromium } from 'npm:playwright';
-import { Account, accountLabel, ACCOUNTS, DEBUG, GROUP_URL, LOGIN_URL, ProxyCfg, PROXIES } from './config.ts';
+import { chromium } from 'npm:phantomwright';
+import { Account, accountLabel, ACCOUNTS, DEBUG, GROUP_URL, HEADLESS, LOGIN_URL, ProxyCfg, PROXIES } from './config.ts';
 import {
   getCurrentAccount,
   listAccountStates,
@@ -15,51 +15,12 @@ import { notify } from './notify.ts';
 // Biezacy indeks w puli proxy — trzymamy ten sam adres, dopoki odpowiada.
 let proxyIdx = 0;
 
-// Test proxy: GET na strone rezerwacji, oczekiwane 200 (403 = IP zablokowane).
-async function proxyWorks(p: ProxyCfg): Promise<boolean> {
-  const u = new URL(p.server);
-  u.username = encodeURIComponent(p.username);
-  u.password = encodeURIComponent(p.password);
-  const client = Deno.createHttpClient({ proxy: { url: u.toString() } });
-  try {
-    const res = await fetch(GROUP_URL, {
-      client,
-      signal: AbortSignal.timeout(15_000),
-    });
-    await res.body?.cancel();
-    return res.status === 200;
-  } catch (_) {
-    return false;
-  } finally {
-    client.close();
-  }
-}
+// Cloudflare: strona wyzwania ("Just a moment...", "Attention Required!") albo 403.
+const CHALLENGE_TITLE = /moment|attention required|verify|forbidden|access denied|^loading/i;
 
-// Wybiera dzialajace proxy z puli (od biezacego, cyklicznie). null = brak puli
-// (polaczenie bezposrednie). Gdy zadne nie odpowiada — blad (przebieg sie ponowi).
-async function pickProxy(): Promise<ProxyCfg | null> {
-  if (PROXIES.length === 0) return null;
-  if (PROXIES.length === 1) return PROXIES[0]; // pojedyncze (PROXY_URL) — bez testu
-  for (let i = 0; i < PROXIES.length; i++) {
-    const idx = (proxyIdx + i) % PROXIES.length;
-    if (await proxyWorks(PROXIES[idx])) {
-      if (i > 0) {
-        console.log(
-          `[proxy] przelaczono na ${PROXIES[idx].server} (${idx + 1}/${PROXIES.length}); poprzednie nie odpowiadalo`,
-        );
-      }
-      proxyIdx = idx;
-      return PROXIES[idx];
-    }
-    console.log(`[proxy] ${PROXIES[idx].server} nie odpowiada (403/timeout) — probuje nastepne`);
-  }
-  throw new Error(`Zadne z ${PROXIES.length} proxy nie laczy sie ze strona.`);
-}
-
-export async function launch() {
-  const proxy = await pickProxy();
+async function openBrowser(proxy: ProxyCfg | null) {
   const browser = await chromium.launch({
-    headless: !DEBUG,
+    headless: HEADLESS,
     // flagi dla kontenera (Railway/Docker): mniej RAM + stabilnosc.
     // --disable-dev-shm-usage praktycznie obowiazkowe (male /dev/shm -> crashe).
     args: [
@@ -71,9 +32,64 @@ export async function launch() {
     ...(DEBUG && { slowMo: 400 }),
     ...(proxy && { proxy }),
   });
-  if (proxy) console.log(`[browser] proxy: ${proxy.server}`);
-  const context = await browser.newContext();
-  const page = await context.newPage();
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    return { browser, context, page };
+  } catch (e) {
+    await browser.close().catch(() => {});
+    throw e;
+  }
+}
+
+// Test proxy PRZEGLADARKA: Cloudflare przepuszcza dobre IP (rezydencyjne) dopiero
+// po ~10-20 s sprawdzania, a zwykly fetch dostaje 403 — wiec czekamy na prawdziwy
+// tytul strony. Status pierwszej odpowiedzi jest zawsze 403, wiec go ignorujemy.
+async function passesCloudflare(page: any, timeoutMs = 35_000): Promise<boolean> {
+  try {
+    await page.goto(GROUP_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const title = await page.title();
+      if (title && !CHALLENGE_TITLE.test(title)) return true;
+      await page.waitForTimeout(1500);
+    }
+  } catch (_) {
+    // timeout / blad polaczenia z proxy
+  }
+  return false;
+}
+
+// Otwiera przegladarke przez dzialajace proxy z puli (od biezacego, cyklicznie).
+// Brak puli = polaczenie bezposrednie; pojedyncze proxy (PROXY_URL) — bez testu.
+// Gdy zadne nie przechodzi — blad (przebieg sie ponowi).
+async function openWithProxy() {
+  if (PROXIES.length === 0) return await openBrowser(null);
+  if (PROXIES.length === 1) {
+    console.log(`[browser] proxy: ${PROXIES[0].server}`);
+    return await openBrowser(PROXIES[0]);
+  }
+  for (let i = 0; i < PROXIES.length; i++) {
+    const idx = (proxyIdx + i) % PROXIES.length;
+    const opened = await openBrowser(PROXIES[idx]);
+    if (await passesCloudflare(opened.page)) {
+      if (i > 0) {
+        console.log(
+          `[proxy] przelaczono na ${PROXIES[idx].server} (${idx + 1}/${PROXIES.length}); poprzednie nie przechodzilo Cloudflare`,
+        );
+      }
+      console.log(`[browser] proxy: ${PROXIES[idx].server}`);
+      proxyIdx = idx;
+      return opened;
+    }
+    console.log(`[proxy] ${PROXIES[idx].server} zablokowane przez Cloudflare/timeout — probuje nastepne`);
+    await opened.browser.close().catch(() => {});
+  }
+  throw new Error(`Zadne z ${PROXIES.length} proxy nie przechodzi Cloudflare.`);
+}
+
+export async function launch() {
+  const { browser, context, page } = await openWithProxy();
 
   // Diagnostyka: kiedy i dlaczego przegladarka znika w trakcie przebiegu.
   // closing=true ustawia worker tuz przed wlasnym browser.close().

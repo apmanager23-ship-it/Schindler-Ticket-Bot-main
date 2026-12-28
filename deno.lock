@@ -1,8 +1,9 @@
 {
   "version": "5",
   "specifiers": {
-    "npm:playwright@*": "1.57.0",
-    "npm:playwright@1.57.0": "1.57.0"
+    "npm:phantomwright-driver@*": "1.59.1",
+    "npm:phantomwright@*": "1.59.3",
+    "npm:phantomwright@1.59.3": "1.59.3"
   },
   "npm": {
     "fsevents@2.3.2": {
@@ -10,25 +11,31 @@
       "os": ["darwin"],
       "scripts": true
     },
-    "playwright-core@1.57.0": {
-      "integrity": "sha512-agTcKlMw/mjBWOnD6kFZttAAGHgi/Nw0CZ2o6JqWSbMlI219lAFLZZCyqByTsvVAJq5XA5H8cA6PrvBRpBWEuQ==",
+    "phantomwright-driver-core@1.59.1": {
+      "integrity": "sha512-CIHQ1qDWpFAYJ+p5RNgxmRz5+Yy/u3KBkv/41Stvn9Dj9fzDiON7bmF/+B8PmXD4y786XvG0FUBn+m9ZaSplpA==",
       "bin": true
     },
-    "playwright@1.57.0": {
-      "integrity": "sha512-ilYQj1s8sr2ppEJ2YVadYBN0Mb3mdo9J0wQ+UuDhzYqURwSoW4n1Xs5vs7ORwgDGmyEh33tRMeS8KhdkMoLXQw==",
+    "phantomwright-driver@1.59.1": {
+      "integrity": "sha512-AdmZ73ciF4tqO/mVCc744y3rS8WBfCN94Si5qPTSOPXSaaS8M0N7GoRv1g3T9oxAI0NF94d6YnK6OqiL+bOOag==",
       "dependencies": [
-        "playwright-core"
+        "phantomwright-driver-core"
       ],
       "optionalDependencies": [
         "fsevents"
       ],
       "bin": true
+    },
+    "phantomwright@1.59.3": {
+      "integrity": "sha512-n13FFMio5jJidNNcuns1bACRKyxAPrtDDi9WojaoGhwKv0XGh/bb1haZdaknyP7rTMi2bqdPYbgb/A6GqJNgqw==",
+      "dependencies": [
+        "phantomwright-driver"
+      ]
     }
   },
   "workspace": {
     "packageJson": {
       "dependencies": [
-        "npm:playwright@1.57.0"
+        "npm:phantomwright@1.59.3"
       ]
     }
   }

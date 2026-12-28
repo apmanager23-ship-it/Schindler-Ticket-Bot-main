@@ -85,6 +85,7 @@ już wygasł. Brak strony „moje rezerwacje”, więc `expiresAt = createdAt + 
 | `TELEGRAM_ENABLED` | `true` = wysyłaj powiadomienia na Telegram (domyślnie wyłączone) |
 | `KV_PATH` | plik Deno KV (SQLite; katalog tworzony sam). Domyślnie `./.data/kv.sqlite`. **Na Railway: `/data/kv.sqlite` + Volume pod `/data`** |
 | `DEBUG` | `true` → widoczny Chrome + slowMo (na serwerze nie ustawiać) |
+| `HEADLESS` | `true` → bez okna przegladarki. Domyslnie okno (Cloudflare blokuje headless); na serwerze okno daje `xvfb-run` |
 | `TELEGRAM_TOKEN` / `TELEGRAM_CHAT_ID` | powiadomienia o błędach na Telegram (opcjonalne) |
 | `DEBUG_DUMP_NOTIFY` | **tylko testy** — `true` = zrzut bazy na Telegram po każdym przebiegu; usuń, aby wyłączyć |
 | `PORT` | port panelu web (Railway wstrzykuje sam; lokalnie domyślnie 8080) |

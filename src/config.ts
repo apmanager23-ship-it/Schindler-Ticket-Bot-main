@@ -3,6 +3,10 @@
 // ---------------------------------------------------------------------
 
 export const DEBUG = Deno.env.get('DEBUG') === 'true';
+// Cloudflare przepuszcza tylko przegladarke z oknem (headless dostaje 403), dlatego
+// domyslnie jest "headed"; na serwerze okno daje wirtualny ekran (xvfb-run).
+// HEADLESS=true wylacza okno (tylko gdy strona nie jest za Cloudflare).
+export const HEADLESS = Deno.env.get('HEADLESS') === 'true';
 export const LOGIN = Deno.env.get('LOGIN') ?? '';
 export const PASSWORD = Deno.env.get('PASSWORD') ?? '';
 

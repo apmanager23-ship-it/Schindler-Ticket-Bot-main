@@ -10,6 +10,6 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "playwright": "1.57.0"
+    "phantomwright": "1.59.3"
   }
 }
