@@ -18,4 +18,4 @@ RUN deno cache --node-modules-dir=auto npm:phantomwright \
 
 COPY . .
 
-CMD ["xvfb-run", "-a", "-s", "-screen 0 1280x900x24", "deno", "run", "--unstable-kv", "--allow-net", "--allow-read", "--allow-env", "--allow-write", "--allow-run", "--allow-sys", "worker.ts"]
+CMD ["sh", "start.sh"]
