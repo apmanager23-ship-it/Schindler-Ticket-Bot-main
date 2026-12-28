@@ -7,8 +7,14 @@ RUN curl -fsSL https://deno.land/install.sh | sh
 ENV DENO_INSTALL="/root/.deno"
 ENV PATH="$DENO_INSTALL/bin:$PATH"
 
-COPY . .
+# Zaleznosci + przegladarka w osobnej warstwie: zmiana kodu nie wymusza ponownego
+# pobierania Chromium (kilka minut). Obraz bazowy ma juz systemowe biblioteki,
+# wiec bez --with-deps; --no-shell pomija headless shell (bot dziala "headed" pod
+# xvfb, headless jest blokowany przez Cloudflare).
+COPY package.json deno.json deno.lock ./
+RUN deno cache --node-modules-dir=auto npm:phantomwright \
+ && deno run -A --node-modules-dir=auto npm:phantomwright-driver install --no-shell chromium
 
-RUN deno cache --reload --node-modules-dir=auto npm:phantomwright && deno run -A --node-modules-dir=auto npm:phantomwright-driver install --with-deps chromium
+COPY . .
 
 CMD ["xvfb-run", "-a", "-s", "-screen 0 1280x900x24", "deno", "run", "--unstable-kv", "--allow-net", "--allow-read", "--allow-env", "--allow-write", "--allow-run", "--allow-sys", "worker.ts"]
