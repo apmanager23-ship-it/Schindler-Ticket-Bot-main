@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------
 
 import { GROUP_URL, ReservationSpec } from './config.ts';
-import { hideLoading, saveErrorArtifacts } from './browser.ts';
+import { hideLoading, saveErrorArtifacts, waitCloudflare } from './browser.ts';
 import { getGuestsAt, listGuestsAt } from './store.ts';
 
 // Rzucane, gdy dnia/terminu po prostu nie da sie zarezerwowac (brak slotu,
@@ -176,7 +176,9 @@ async function collectSlots(page: any): Promise<Slot[]> {
 // Tylko odczyt: terminy dnia i liczba wolnych miejsc (bez klikania "WYBIERZ").
 // null = dzien bez terminow (kalendarz nie pozwala go otworzyc).
 export async function probeDay(page: any, date: string): Promise<Slot[] | null> {
-  await page.goto(GROUP_URL, { waitUntil: 'networkidle' });
+  await page.goto(GROUP_URL, { waitUntil: 'domcontentloaded' });
+  await waitCloudflare(page);
+  await page.waitForLoadState('networkidle').catch(() => {});
   await hideLoading(page);
   await goToMonthContaining(page, date);
   if (!(await openDay(page, date))) return null;
@@ -434,7 +436,9 @@ export async function makeReservation(
   spec: ReservationSpec,
   opts: { excludeTimes?: string[] } = {},
 ): Promise<HoldResult> {
-  await page.goto(GROUP_URL, { waitUntil: 'networkidle' });
+  await page.goto(GROUP_URL, { waitUntil: 'domcontentloaded' });
+  await waitCloudflare(page);
+  await page.waitForLoadState('networkidle').catch(() => {});
   await hideLoading(page);
   await goToMonthContaining(page, spec.date);
 

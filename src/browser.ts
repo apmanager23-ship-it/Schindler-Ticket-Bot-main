@@ -16,7 +16,8 @@ import { notify } from './notify.ts';
 let proxyIdx = 0;
 
 // Cloudflare: strona wyzwania ("Just a moment...", "Attention Required!") albo 403.
-const CHALLENGE_TITLE = /moment|attention required|verify|forbidden|access denied|^loading/i;
+const CHALLENGE_TITLE =
+  /moment|attention required|verify|forbidden|access denied|^loading|cierpliwo|wymagana uwaga|zabroniony|odmowa dost|weryfikac/i;
 
 async function openBrowser(proxy: ProxyCfg | null) {
   const browser = await chromium.launch({
@@ -38,8 +39,9 @@ async function openBrowser(proxy: ProxyCfg | null) {
     ...(proxy && { proxy }),
   });
   try {
-    // jezyk/strefa jak u uzytkownika z Polski (serwer ma en-US / UTC)
-    const context = await browser.newContext({ locale: 'pl-PL', timezoneId: 'Europe/Warsaw' });
+    // UWAGA: bez locale/timezoneId — wymuszenie pl-PL / Europe/Warsaw przy proxy spoza
+    // Polski (niezgodnosc z IP) sprawia, ze Cloudflare nie przepuszcza przegladarki.
+    const context = await browser.newContext();
     const page = await context.newPage();
     return { browser, context, page };
   } catch (e) {
@@ -48,22 +50,56 @@ async function openBrowser(proxy: ProxyCfg | null) {
   }
 }
 
-// Test proxy PRZEGLADARKA: Cloudflare przepuszcza dobre IP (rezydencyjne) dopiero
-// po ~10-20 s sprawdzania, a zwykly fetch dostaje 403 — wiec czekamy na prawdziwy
-// tytul strony. Status pierwszej odpowiedzi jest zawsze 403, wiec go ignorujemy.
+// Czy strona to wyzwanie / blokada Cloudflare — niezaleznie od jezyka (przy
+// locale pl-PL tytul to "Cierpliwosci...", a nie "Just a moment..."): znaczniki
+// w tresci ("Ray ID", iframe wyzwania) + znane tytuly.
+async function isChallengePage(page: any): Promise<boolean> {
+  try {
+    const title: string = await page.title();
+    if (!title || CHALLENGE_TITLE.test(title)) return true;
+    return await page.evaluate(() => {
+      const d = (globalThis as any).document;
+      const text: string = d.body?.innerText || '';
+      return (
+        !!d.querySelector('iframe[src*="challenges.cloudflare.com"], #challenge-error-text, #cf-chl-widget') ||
+        (/Ray ID/i.test(text) && /cloudflare/i.test(text) && text.length < 1500)
+      );
+    });
+  } catch (_) {
+    return true; // strona w trakcie nawigacji — jeszcze nie gotowa
+  }
+}
+
+// Czeka, az Cloudflare przepusci strone. Dobre IP przechodza same po ~10-20 s.
+// true = strona przepuszczona.
+export async function waitCloudflare(page: any, timeoutMs = 35_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await isChallengePage(page))) return true;
+    await page.waitForTimeout(1500);
+  }
+  return false;
+}
+
+// Czyszczenie cookies przy zmianie konta NIE moze kasowac cookies Cloudflare
+// (cf_clearance) — inaczej kazda strona znow dostaje wyzwanie "Just a moment...".
+export async function clearCookiesKeepCloudflare(context: any) {
+  const keep = (await context.cookies().catch(() => [])).filter((c: any) =>
+    /^(cf_clearance|__cf_bm|_cfuvid|cf_chl)/i.test(c.name)
+  );
+  await context.clearCookies().catch(() => {});
+  if (keep.length) await context.addCookies(keep).catch(() => {});
+}
+
+// Test proxy PRZEGLADARKA: zwykly fetch dostaje 403, wiec ladujemy strone
+// i czekamy na prawdziwy tytul. Status pierwszej odpowiedzi jest zawsze 403.
 async function passesCloudflare(page: any, timeoutMs = 35_000): Promise<boolean> {
   try {
     await page.goto(GROUP_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const title = await page.title();
-      if (title && !CHALLENGE_TITLE.test(title)) return true;
-      await page.waitForTimeout(1500);
-    }
+    return await waitCloudflare(page, timeoutMs);
   } catch (_) {
-    // timeout / blad polaczenia z proxy
+    return false; // timeout / blad polaczenia z proxy
   }
-  return false;
 }
 
 // Diagnostyka zablokowanego proxy: co Cloudflare widzi w przegladarce (tytul, UA,
@@ -181,7 +217,9 @@ export async function ensureSessionLoggedIn(session: Session): Promise<Account> 
     const acc = ACCOUNTS.find((a) => a.login === current);
     const states = new Map((await listAccountStates()).map((s) => [s.login, s]));
     if (acc && !states.get(acc.login)?.disabled) {
-      await session.page.goto(GROUP_URL, { waitUntil: 'networkidle' });
+      await session.page.goto(GROUP_URL, { waitUntil: 'domcontentloaded' });
+      await waitCloudflare(session.page);
+      await session.page.waitForLoadState('networkidle').catch(() => {});
       if (await isLoggedIn(session.page)) return acc;
       console.log('[login] sesja wygasla — loguje ponownie');
     }
@@ -207,8 +245,10 @@ async function isLoggedIn(page: any): Promise<boolean> {
 export class LoginRejectedError extends Error {}
 
 export async function loginAs(page: any, acc: Account) {
-  await page.context().clearCookies().catch(() => {});
-  await page.goto(LOGIN_URL, { waitUntil: 'networkidle' });
+  await clearCookiesKeepCloudflare(page.context());
+  await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded' });
+  if (!(await waitCloudflare(page))) throw new Error('Cloudflare nie przepuscil strony logowania.');
+  await page.waitForLoadState('networkidle').catch(() => {});
   if (await isLoggedIn(page)) return; // swiezy kontekst — w praktyce nie wystepuje
 
   await page.fill('#login-email', acc.login);
