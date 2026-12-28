@@ -27,12 +27,19 @@ async function openBrowser(proxy: ProxyCfg | null) {
     args: [
       '--no-sandbox',
       '--disable-dev-shm-usage',
+      // Serwer bez GPU: bez tego WebGL = "brak" (log [proxy-diag] gl="brak"), a to
+      // mocny sygnal bota dla Cloudflare. Programowy render SwiftShader daje WebGL.
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--ignore-gpu-blocklist',
     ],
     ...(DEBUG && { slowMo: 400 }),
     ...(proxy && { proxy }),
   });
   try {
-    const context = await browser.newContext();
+    // jezyk/strefa jak u uzytkownika z Polski (serwer ma en-US / UTC)
+    const context = await browser.newContext({ locale: 'pl-PL', timezoneId: 'Europe/Warsaw' });
     const page = await context.newPage();
     return { browser, context, page };
   } catch (e) {
