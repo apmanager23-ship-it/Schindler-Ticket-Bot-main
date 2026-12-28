@@ -9,6 +9,15 @@ if command -v Xvfb >/dev/null 2>&1; then
   sleep 2
   if kill -0 "$XPID" 2>/dev/null; then
     echo "[start] Xvfb dziala (pid $XPID), DISPLAY=$DISPLAY"
+    # menedzer okien: bez niego okno Chrome nie dostaje fokusu (document.hasFocus()=false)
+    if command -v openbox >/dev/null 2>&1; then
+      openbox >/tmp/openbox.log 2>&1 &
+      OBPID=$!
+      sleep 1
+      if kill -0 "$OBPID" 2>/dev/null; then echo "[start] openbox dziala (pid $OBPID)"; else echo "[start] openbox NIE wystartowal:"; cat /tmp/openbox.log; fi
+    else
+      echo "[start] brak openbox — okno bez menedzera okien"
+    fi
   else
     echo "[start] Xvfb NIE wystartowal:"; cat /tmp/xvfb.log
   fi

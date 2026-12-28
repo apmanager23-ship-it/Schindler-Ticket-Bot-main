@@ -40,13 +40,14 @@ const WIN_META = {
 
 interface Combo {
   name: string;
-  hw?: number; // CDP Emulation.setHardwareConcurrencyOverride (addInitScript jest zablokowany przez sterownik)
+  hw?: number; // CDP Emulation.setHardwareConcurrencyOverride
   winUa?: boolean; // UA + platforma + client hints jak Windows (CDP)
+  focus?: boolean; // bringToFront (fokus okna)
 }
 const COMBOS: Combo[] = [
-  { name: 'A baseline (swiftshader, bez zmian)' },
-  { name: 'B rdzenie jak PC (8 zamiast serwerowych)', hw: 8 },
-  { name: 'C UA+platforma+client hints Windows + 8 rdzeni', hw: 8, winUa: true },
+  { name: 'A baseline (z menedzerem okien openbox)' },
+  { name: 'B + fokus (bringToFront)', focus: true },
+  { name: 'C tozsamosc Windows + 8 rdzeni + fokus', hw: 8, winUa: true, focus: true },
 ];
 
 async function run(proxy: (typeof PROXIES)[number] | null, c: Combo) {
@@ -69,6 +70,9 @@ async function run(proxy: (typeof PROXIES)[number] | null, c: Combo) {
       console.log(`[diag] (CDP nie zadzialalo: ${e instanceof Error ? e.message.split('\n')[0] : e})`);
     }
     await p.goto(GROUP_URL, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+    if (c.focus) {
+      await p.bringToFront().catch(() => {}); // sam fokus okna; bez klikania (lokalnie klik psul przejscie)
+    }
     let title = '';
     let ok = false;
     while (Date.now() - t0 < WAIT_MS) {
@@ -89,6 +93,9 @@ async function run(proxy: (typeof PROXIES)[number] | null, c: Combo) {
         plat: n.platform,
         uaPlat: n.userAgentData?.platform,
         ua: n.userAgent.slice(0, 60),
+        focus: d.hasFocus(),
+        vis: d.visibilityState,
+        win: `${(globalThis as any).outerWidth}x${(globalThis as any).outerHeight}/${(globalThis as any).innerWidth}x${(globalThis as any).innerHeight}`,
         cfFrame: !!d.querySelector('iframe[src*="challenges.cloudflare.com"]'),
         text,
       });
@@ -105,7 +112,7 @@ async function run(proxy: (typeof PROXIES)[number] | null, c: Combo) {
 }
 
 const proxy = PROXIES[Number(Deno.env.get('DIAG_PROXY') ?? 0)] ?? null;
-console.log(`[diag] runda 2: proxy=${proxy ? proxy.server : 'BRAK'} limit=${WAIT_MS / 1000}s na konfiguracje`);
+console.log(`[diag] runda 3 (openbox): proxy=${proxy ? proxy.server : 'BRAK'} limit=${WAIT_MS / 1000}s na konfiguracje`);
 console.log(`[diag] DISPLAY=${Deno.env.get('DISPLAY')} cpu=${navigator.hardwareConcurrency}`);
 const only = Deno.env.get('DIAG_ONLY'); // np. DIAG_ONLY=C (tylko do testow lokalnych)
 for (const c of COMBOS) if (!only || c.name.startsWith(only)) await run(proxy, c);
