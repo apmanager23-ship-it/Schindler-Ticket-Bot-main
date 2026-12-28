@@ -59,6 +59,36 @@ async function passesCloudflare(page: any, timeoutMs = 35_000): Promise<boolean>
   return false;
 }
 
+// Diagnostyka zablokowanego proxy: co Cloudflare widzi w przegladarce (tytul, UA,
+// renderer WebGL, webdriver, strefa). Pozwala odroznic blokade IP od blokady
+// samej przegladarki (np. Linux + Xvfb + programowy render).
+async function logBrowserDiag(page: any) {
+  try {
+    const info = await page.evaluate(() => {
+      let gl = 'brak';
+      try {
+        const c = (globalThis as any).document.createElement('canvas');
+        const ctx = c.getContext('webgl');
+        const ext = ctx?.getExtension('WEBGL_debug_renderer_info');
+        if (ext) gl = String(ctx.getParameter(ext.UNMASKED_RENDERER_WEBGL));
+      } catch (_) { /* brak webgl */ }
+      const n = (globalThis as any).navigator;
+      return {
+        ua: n.userAgent,
+        platform: n.platform,
+        webdriver: n.webdriver,
+        langs: (n.languages || []).join(','),
+        tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        gl,
+      };
+    });
+    const title = await page.title().catch(() => '?');
+    console.log(`[proxy-diag] title="${title}" ${JSON.stringify(info)}`);
+  } catch (e) {
+    console.log(`[proxy-diag] brak danych: ${e instanceof Error ? e.message.split('\n')[0] : e}`);
+  }
+}
+
 // Otwiera przegladarke przez dzialajace proxy z puli (od biezacego, cyklicznie).
 // Brak puli = polaczenie bezposrednie; pojedyncze proxy (PROXY_URL) — bez testu.
 // Gdy zadne nie przechodzi — blad (przebieg sie ponowi).
@@ -82,6 +112,7 @@ async function openWithProxy() {
       return opened;
     }
     console.log(`[proxy] ${PROXIES[idx].server} zablokowane przez Cloudflare/timeout — probuje nastepne`);
+    await logBrowserDiag(opened.page);
     await opened.browser.close().catch(() => {});
   }
   throw new Error(`Zadne z ${PROXIES.length} proxy nie przechodzi Cloudflare.`);
