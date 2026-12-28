@@ -15,5 +15,11 @@ if command -v Xvfb >/dev/null 2>&1; then
 else
   echo "[start] UWAGA: brak Xvfb — start bez ekranu (Cloudflare zablokuje przegladarke)"
 fi
+if [ "$DIAG" = "1" ]; then
+  echo "[start] DIAG=1 — tryb diagnostyczny (bot nie startuje)"
+  deno run -A --unstable-kv diag.ts
+  echo "[start] diagnostyka zakonczona; czekam (usun zmienna DIAG i zrob redeploy)"
+  exec sleep infinity
+fi
 echo "[start] $(deno --version | head -1) — uruchamiam worker"
 exec deno run --unstable-kv --allow-net --allow-read --allow-env --allow-write --allow-run --allow-sys worker.ts
