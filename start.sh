@@ -1,11 +1,19 @@
 #!/bin/sh
 # Start workera pod wirtualnym ekranem (Cloudflare blokuje headless).
-echo "[start] xvfb-run=$(command -v xvfb-run || echo BRAK) deno=$(command -v deno || echo BRAK) PORT=${PORT:-brak}"
-DENO_ARGS="--unstable-kv --allow-net --allow-read --allow-env --allow-write --allow-run --allow-sys worker.ts"
-if command -v xvfb-run >/dev/null 2>&1; then
-  # shellcheck disable=SC2086
-  exec xvfb-run -a -s "-screen 0 1280x900x24" deno run $DENO_ARGS
+# Xvfb odpalany bezposrednio (xvfb-run potrafi wisiec w kontenerze bez logow).
+echo "[start] Xvfb=$(command -v Xvfb || echo BRAK) deno=$(command -v deno || echo BRAK) PORT=${PORT:-brak}"
+if command -v Xvfb >/dev/null 2>&1; then
+  Xvfb :99 -screen 0 1280x900x24 -nolisten tcp -ac >/tmp/xvfb.log 2>&1 &
+  XPID=$!
+  export DISPLAY=:99
+  sleep 2
+  if kill -0 "$XPID" 2>/dev/null; then
+    echo "[start] Xvfb dziala (pid $XPID), DISPLAY=$DISPLAY"
+  else
+    echo "[start] Xvfb NIE wystartowal:"; cat /tmp/xvfb.log
+  fi
+else
+  echo "[start] UWAGA: brak Xvfb — start bez ekranu (Cloudflare zablokuje przegladarke)"
 fi
-echo "[start] UWAGA: brak xvfb-run — start bez ekranu (Cloudflare zablokuje przegladarke)"
-# shellcheck disable=SC2086
-exec deno run $DENO_ARGS
+echo "[start] $(deno --version | head -1) — uruchamiam worker"
+exec deno run --unstable-kv --allow-net --allow-read --allow-env --allow-write --allow-run --allow-sys worker.ts
