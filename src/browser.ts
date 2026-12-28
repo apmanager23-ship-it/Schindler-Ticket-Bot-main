@@ -23,11 +23,10 @@ async function openBrowser(proxy: ProxyCfg | null) {
     headless: HEADLESS,
     // flagi dla kontenera (Railway/Docker): mniej RAM + stabilnosc.
     // --disable-dev-shm-usage praktycznie obowiazkowe (male /dev/shm -> crashe).
+    // Bez --disable-gpu / --no-zygote: Cloudflare latwiej rozpoznaje taka przegladarke.
     args: [
       '--no-sandbox',
       '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--no-zygote',
     ],
     ...(DEBUG && { slowMo: 400 }),
     ...(proxy && { proxy }),
